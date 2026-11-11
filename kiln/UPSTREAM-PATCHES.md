@@ -23,5 +23,8 @@ Not patched, handled in `kiln/` instead:
   llvm-rc refuses. `kiln/native/CMakeLists.txt` rewrites the generated file after configure.
 - The test of the host path: `kiln/native/tests/engine_hooks_host_test.cpp`, target `kfc-runtime-test-engine-hooks` in
   `kiln/native/CMakeLists.txt` (Wine, no game).
+- `modules/modloader/tests/kiln_settings_oracle.rs` (new, no upstream file changed): runs a host's case file through
+  the real package reader and writes this ShroudForge version's verdict per case (see `kiln/README.md`). It does
+  nothing unless `KILN_SF_ORACLE_CASES` and `KILN_SF_ORACLE_OUT` are set.
 - The tests of the host key feed are in `modules/hotkeys/host_input.rs` itself (they need the crate's private state):
   `cargo xwin test -p shroudforge-hotkeys --target x86_64-pc-windows-msvc` under Wine.

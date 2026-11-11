@@ -98,6 +98,26 @@ With a ShroudForge installation in the game folder nothing changes: its Updater 
 missing Updater is still an error. Tests: `cargo test -p shroudforge-game-assets` (host, also under Wine) and
 `outdated_working_backups_are_replaced_without_an_updater` in `shroudforge-modloader` (Wine).
 
+## What this ShroudForge version makes of a package (settings oracle)
+
+Kiln reads and edits mod packages itself and has to agree with the ShroudForge version that runs: refuse what it
+refuses, type a setting as it types it. `modules/modloader/tests/kiln_settings_oracle.rs` runs a case file in the
+format of Kiln's `schema/fixtures/shroudforge/cases.json` through the real reader (`read_manifest_path`, the one the
+runtime and the Modloader window use) and writes one result per case:
+
+```
+KILN_SF_ORACLE_CASES='Z:\path\cases.json' KILN_SF_ORACLE_OUT='Z:\path\results.json' \
+  CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUNNER=wine SHROUDFORGE_NO_APP_ICON=1 \
+  cargo xwin test --locked -p shroudforge-package --test kiln_settings_oracle --target x86_64-pc-windows-msvc
+```
+
+Per case: accepted or refused with ShroudForge's message, the settings as read (type, control, choices, limits, when
+they apply), the case's edits applied in order (accepted when validation takes the value and the package still reads
+with it stored), and what ShroudForge makes of the file the host wrote (`expect`). ShroudForge requires
+`schemaVersion` and `enabled` in `extended.mod.json`; a case without them is refused as it stands and read a second
+time with them added (`completed`). Run it on each fork line to get the same cases judged by each version. Without the
+two variables the test does nothing.
+
 ## Merging upstream
 
 ```
