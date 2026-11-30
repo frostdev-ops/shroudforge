@@ -339,14 +339,17 @@ of this launch was not found"). Its `loot-sync.txt` is checked by its content (t
   (each file's size and SHA-256; over 16 MiB its size, time and ends), then gives each of those files the start's time
   as its last-write time. What the pass only read or looked for, and everything else in the export folder, keeps its
   time, and no content changes. A file over 16 MiB takes the new time in the record too, so the next start reuses the
-  pass again. A file that cannot take the time (read-only) means the pass runs, as a changed one does. The log says
+  pass again. Only the time is set (`for_time`: Windows opens the file with `FILE_WRITE_ATTRIBUTES` alone, Unix for
+  reading), so a read-only file, or one another program holds open, takes it too: the pass would fail to write a
+  read-only export, and its package with it, on every start. A file that still cannot take the time (denied by its
+  permissions) means the pass runs, as a changed one does. The log says
   `Startup asset pass reused; the export files it wrote are marked as written in this start files=<n> first=<names>`.
 - **A record from before** (no `exports.written`) runs the pass once when its pass used a path of the export folder
   ("the record does not say which export files its pass wrote"); one whose pass used none still holds.
 
 Tests: `cargo test -p shroudforge-game-assets --lib prepared_stamp` (the record names what the pass wrote; a reused
 pass gives those files the start's time, and only those, over two starts; the contents are checked first; copies,
-renames and deletes; a record without the list; a file over 16 MiB; a file that cannot take the time) and
+renames and deletes; a record without the list; a file over 16 MiB; a read-only file takes the time) and
 `cargo test -p shroudforge-modloader --lib kiln_exports_reuse` (whole passes: Unified EML Tweaks' shape over two
 reused starts; every export call's effect in the record).
 

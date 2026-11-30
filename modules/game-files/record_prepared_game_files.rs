@@ -291,7 +291,8 @@ pub fn current(root: &Path, file_name: &str, inputs: &PassInputs) -> Result<(), 
 /// `unified-tweaks/pickaxe-fade.txt` and `unified-tweaks/user-settings.json` with its process's
 /// creation time, and called them "from an earlier launch" on every start that reused the pass.
 /// Files the pass only read or looked for, and everything else of the export folder, keep their time.
-/// The record holds a file over 16 MiB by its time too, so it takes the new time of such a file.
+/// The record holds a file over 16 MiB by its time too, so it takes the new time of such a file. Only
+/// the time is set (`for_time`), so a read-only file takes it too.
 ///
 /// `Ok` names the files given the time; `Err` (the record does not hold, or a file could not take the
 /// time) means the caller runs the pass, as for `current`.
@@ -312,9 +313,7 @@ pub fn reuse(root: &Path, file_name: &str, inputs: &PassInputs) -> Result<Vec<St
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
             Err(error) => return Err(format!("{relative}: {error}")),
         };
-        fs::File::options()
-            .write(true)
-            .open(&path)
+        for_time(&path)
             .and_then(|file| file.set_modified(now))
             .map_err(|error| format!("{relative} could not take this start's time: {error}"))?;
         timed |= metadata.len() > WHOLE_EXPORT_HASH;
@@ -327,6 +326,26 @@ pub fn reuse(root: &Path, file_name: &str, inputs: &PassInputs) -> Result<Vec<St
         crate::config::write_json(&record_path(root, file_name), &recorded)?;
     }
     Ok(given)
+}
+
+/// `path` opened for its time only: on Windows with FILE_WRITE_ATTRIBUTES alone, which a read-only
+/// file allows (clearing the attribute needs it too) and no other process's sharing mode refuses; on
+/// Unix for reading (a time is its owner's to set, whatever the mode). Opening it for writing, as a
+/// write would, failed for a read-only export, and the pass that then ran failed to write it, and its
+/// package with it, on every start.
+fn for_time(path: &Path) -> std::io::Result<fs::File> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_WRITE_ATTRIBUTES: u32 = 0x0100;
+        fs::File::options()
+            .access_mode(FILE_WRITE_ATTRIBUTES)
+            .open(path)
+    }
+    #[cfg(not(windows))]
+    {
+        fs::File::options().read(true).open(path)
+    }
 }
 
 /// A record that holds: what it says, and what its pass used and wrote in the export folder.
@@ -1640,11 +1659,14 @@ mod tests {
         assert!(current(&g.root, "enshrouded", &inputs("f1", Some(&exports))).is_err());
     }
 
-    /// A file the pass wrote that cannot take this start's time (read-only now) means a pass, as a
-    /// file whose content changed does.
+    /// A file the pass wrote that is read-only now (a player who keeps a settings file from being
+    /// changed, a copy restored from a backup) still takes this start's time: only its time changes,
+    /// which a read-only file allows (Windows: FILE_WRITE_ATTRIBUTES, as clearing the attribute
+    /// itself needs). Running the pass instead would fail to write it, and its package with it, on
+    /// every start, where reusing the pass keeps the package's output. Content and mode stay.
     #[cfg(unix)]
     #[test]
-    fn a_written_file_that_cannot_take_the_time_means_a_pass() {
+    fn a_read_only_file_the_pass_wrote_still_takes_the_time() {
         use std::os::unix::fs::PermissionsExt;
         let g = game();
         let exports = g.exports.clone();
@@ -1657,16 +1679,21 @@ mod tests {
             &tweaks_pass(),
         )
         .unwrap();
+        an_hour_older(&exports);
         let fade = exports.join("unified-tweaks/pickaxe-fade.txt");
         fs::set_permissions(&fade, fs::Permissions::from_mode(0o444)).unwrap();
+        let launch = std::time::SystemTime::now();
         let result = reuse(&g.root, "enshrouded", &inputs("f1", Some(&exports)));
+        let mode = fs::metadata(&fade).unwrap().permissions().mode() & 0o777;
+        let time = modified(&fade);
         fs::set_permissions(&fade, fs::Permissions::from_mode(0o644)).unwrap();
-        assert!(
-            result
-                .as_ref()
-                .is_err_and(|why| why.contains("unified-tweaks/pickaxe-fade.txt")),
-            "{result:?}"
+        assert_eq!(
+            result,
+            Ok(TWEAKS_WROTE.iter().map(|file| file.to_string()).collect()),
         );
+        assert!(time >= launch, "the read-only file is written in this start");
+        assert_eq!(mode, 0o444, "it stays read-only");
+        assert_eq!(fs::read(&fade).unwrap(), b"active 1");
     }
 
     #[test]
