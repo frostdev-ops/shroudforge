@@ -350,6 +350,17 @@ renames and deletes; a record without the list; a file over 16 MiB; a file that 
 `cargo test -p shroudforge-modloader --lib kiln_exports_reuse` (whole passes: Unified EML Tweaks' shape over two
 reused starts; every export call's effect in the record).
 
+## What the preparation fingerprint reads (0.2.0-dev.32.1)
+
+A start runs the pass again when a pregame package's files changed: upstream's fingerprint
+(`modules/modloader/calculate_preparation_fingerprint.rs`) hashes each enabled pregame package's manifest and every file
+in its folder by path and content. A package's own settings file, such as XHL Workshop Speed's `config.txt` that its Lua
+reads at load, is one of them: an edit in the game folder's package runs the pass at the next start. Left out are
+dot-entries (a `.`-file, or anything under a `.`-folder, such as Kiln's `.kiln-library.json`) and `*.log` files (native
+DLLs write logs into their package folder after the pass). That is a known gap: a package that reads one of those at load
+is not prepared again when only that file changed; such a file needs another name. Test (a guard; upstream's code is
+unchanged): `cargo test -p shroudforge-package --lib a_packages_config_txt_is_an_input_of_the_preparation_fingerprint`.
+
 ## Merging upstream
 
 ```

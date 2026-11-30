@@ -170,4 +170,69 @@ mod tests {
         std::fs::write(package.join("src/mod.lua"), "-- changed patch").unwrap();
         assert_ne!(read(), prepared);
     }
+
+    /// Kiln (0.2.0-dev.32.1, fix-eml-reuse): a package's own settings file, such as XHL Workshop
+    /// Speed's `config.txt` that its Lua reads at load, is an input of the pass: an edit in the game
+    /// folder's package runs the pass again, at the top of the package or in a folder of it. What the
+    /// fingerprint leaves out is a known gap: dot-entries (a `.`-file or anything under a `.`-folder,
+    /// such as Kiln's `.kiln-library.json`) and `*.log` files, so a package that reads one of those at
+    /// load is not prepared again when only that file changed.
+    #[test]
+    fn a_packages_config_txt_is_an_input_of_the_preparation_fingerprint() {
+        let root = std::env::temp_dir().join(format!(
+            "sf-prepared-fingerprint-config-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        struct Cleanup(std::path::PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(root.clone());
+        let package = root.join("mods").join("xhl-workshop-speed-20x");
+        std::fs::create_dir_all(package.join("src")).unwrap();
+        std::fs::write(
+            package.join("mod.json"),
+            r#"{"id":"xhl-workshop-speed-20x","name":"Workshop Speed","version":"1.0.0","capabilities":["patch"]}"#,
+        )
+        .unwrap();
+        std::fs::write(
+            package.join("extended.mod.json"),
+            r#"{"schemaVersion":1,"enabled":true,"targets":["client","server"]}"#,
+        )
+        .unwrap();
+        std::fs::write(package.join("src/mod.lua"), "-- reads config.txt").unwrap();
+        std::fs::write(package.join("config.txt"), "speed=2\n").unwrap();
+        std::fs::write(root.join("enshrouded.exe"), b"test executable identity").unwrap();
+        shroudforge_loader_config::config::initialize_loader_config(&root).unwrap();
+        let read = || {
+            let environment = crate::ModEnvironment::load(root.to_str().unwrap()).unwrap();
+            fingerprint(&environment, false, "1.0.0").unwrap()
+        };
+        let prepared = read();
+
+        std::fs::write(package.join("config.txt"), "speed=20\n").unwrap();
+        let edited = read();
+        assert_ne!(edited, prepared, "config.txt edited");
+        std::fs::create_dir_all(package.join("settings")).unwrap();
+        std::fs::write(package.join("settings/config.txt"), "speed=20\n").unwrap();
+        let nested = read();
+        assert_ne!(nested, edited, "a config.txt in a folder of the package");
+        std::fs::remove_file(package.join("config.txt")).unwrap();
+        assert_ne!(read(), nested, "config.txt removed");
+        std::fs::write(package.join("config.txt"), "speed=20\n").unwrap();
+        assert_eq!(read(), nested);
+
+        // the gap: these are no input
+        std::fs::write(package.join(".kiln-library.json"), b"{}").unwrap();
+        std::fs::create_dir_all(package.join(".state")).unwrap();
+        std::fs::write(package.join(".state/config.txt"), "speed=1\n").unwrap();
+        std::fs::write(package.join("config.log"), "speed=1\n").unwrap();
+        assert_eq!(read(), nested, "dot-entries and *.log files are left out");
+    }
 }
