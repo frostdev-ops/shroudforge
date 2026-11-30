@@ -34,6 +34,13 @@
 //!   Beastmaster packs, player report 2026-11-25).
 //! - scheme 3 (0.2.0-dev.31.next): the same, from a pass that proved its clean copy (see `SCHEME`).
 //!
+//! Since 0.2.0-dev.32.1 the export part also names the files the pass wrote and left
+//! (`exports.written`; still scheme 3, so kiln-eml's proof of hosted output reads it as before), and a
+//! start that skips the pass gives them its own last-write time (`reuse`), as a pass of that start
+//! would: a native DLL may trust an export only when it was written in its own launch (Unified EML
+//! Tweaks' `ut_native.dll`). A record without that list runs the pass once when its pass used a path
+//! of the export folder.
+//!
 //! Anything that cannot be read, a record of another scheme, or any difference means "apply".
 
 use serde_json::{Value, json};
@@ -44,7 +51,7 @@ use std::{
     io::{Read, Seek, SeekFrom},
     path::{Path, PathBuf},
     sync::{Arc, Mutex},
-    time::UNIX_EPOCH,
+    time::{SystemTime, UNIX_EPOCH},
 };
 
 /// Scheme 3 (stale game data, 0.2.0-dev.31.next): written only by passes whose clean copy was asked about Steam's
@@ -94,6 +101,9 @@ pub struct ExportTouches(Arc<Mutex<Noted>>);
 #[derive(Debug, Default)]
 struct Noted {
     touched: BTreeSet<(Touch, String)>,
+    /// 0.2.0-dev.32.1: the files the pass left with a last-write time of its own start (`wrote`,
+    /// `copied`, `renamed`, `deleted`), which a reused pass gives the time of its start (`reuse`).
+    written: BTreeSet<String>,
     /// Kiln review: the pass used a path the record cannot name (a part with `:`, such as an NTFS
     /// stream): `record` then writes no record, so the next start runs the pass.
     unnamed: bool,
@@ -103,6 +113,77 @@ impl ExportTouches {
     /// A path the pass wrote, read, looked for, renamed, copied or deleted.
     pub fn path(&self, relative: &str) {
         self.add(Touch::Path, relative);
+    }
+
+    /// A file the pass wrote (`io.export`, once the file is written): its last-write time is the
+    /// pass's.
+    pub fn wrote(&self, relative: &str) {
+        self.change(&[relative], |written, names| {
+            written.insert(names[0].clone());
+        });
+    }
+
+    /// A file the pass copied (`io.export_copy`, once the copy is made): the copy has its source's
+    /// last-write time (Windows' CopyFile keeps it), so it is the pass's when the source is.
+    pub fn copied(&self, from: &str, to: &str) {
+        self.change(&[from, to], |written, names| {
+            if written.contains(&names[0]) {
+                written.insert(names[1].clone());
+            } else {
+                written.remove(&names[1]);
+            }
+        });
+    }
+
+    /// A file the pass renamed (`io.export_rename`, once it has its new name): it keeps its
+    /// last-write time.
+    pub fn renamed(&self, from: &str, to: &str) {
+        self.change(&[from, to], |written, names| {
+            if written.remove(&names[0]) {
+                written.insert(names[1].clone());
+            } else {
+                written.remove(&names[1]);
+            }
+        });
+    }
+
+    /// A file the pass deleted (`io.export_delete`, once it is gone).
+    pub fn deleted(&self, relative: &str) {
+        self.change(&[relative], |written, names| {
+            written.remove(&names[0]);
+        });
+    }
+
+    /// The files the pass left as it wrote them in this start, as the export folder names them.
+    pub fn written(&self) -> BTreeSet<String> {
+        self.0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .written
+            .clone()
+    }
+
+    /// `apply` to the written files with `paths` as the record names them; a path it cannot name
+    /// leaves no record, as in `add`.
+    fn change(&self, paths: &[&str], apply: impl FnOnce(&mut BTreeSet<String>, &[String])) {
+        let mut noted = self
+            .0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        match paths
+            .iter()
+            .map(|path| normalized(path))
+            .collect::<Option<Vec<_>>>()
+        {
+            Some(names) => {
+                // what the pass changed it also used
+                for name in &names {
+                    noted.touched.insert((Touch::Path, name.clone()));
+                }
+                apply(&mut noted.written, &names)
+            }
+            None => noted.unnamed = true,
+        }
     }
 
     /// A folder the pass listed (`""` is the export folder itself).
@@ -191,14 +272,71 @@ pub fn record(
             "the pass used more than {MAX_EXPORT_ENTRIES} paths of the export folder"
         ));
     }
-    let stamp = capture(root, file_name, inputs, &touched)?;
+    let stamp = capture(root, file_name, inputs, &touched, &touches.written())?;
     crate::config::write_json(&record_path(root, file_name), &stamp)
 }
 
 /// `Ok` when the record is there and every part of it still holds; otherwise `Err` says what did
 /// not. Whatever cannot be read or checked is an `Err` too: the caller then applies the asset mods
-/// as before.
+/// as before. A check never changes anything; a start that skips the pass calls `reuse`.
 pub fn current(root: &Path, file_name: &str, inputs: &PassInputs) -> Result<(), String> {
+    held(root, file_name, inputs).map(|_| ())
+}
+
+/// 0.2.0-dev.32.1: a start that skips the pass because its record holds (`current`) leaves the
+/// export folder as a pass of this start would: each file the pass wrote and left (`written`), whose
+/// content `current` has just found unchanged, gets this start's time as its last-write time. A pass
+/// writes them during the start, and a native DLL can trust an export only when it was written in its
+/// own launch: Unified EML Tweaks' `ut_native.dll` compares the last-write time of
+/// `unified-tweaks/pickaxe-fade.txt` and `unified-tweaks/user-settings.json` with its process's
+/// creation time, and called them "from an earlier launch" on every start that reused the pass.
+/// Files the pass only read or looked for, and everything else of the export folder, keep their time.
+/// The record holds a file over 16 MiB by its time too, so it takes the new time of such a file.
+///
+/// `Ok` names the files given the time; `Err` (the record does not hold, or a file could not take the
+/// time) means the caller runs the pass, as for `current`.
+pub fn reuse(root: &Path, file_name: &str, inputs: &PassInputs) -> Result<Vec<String>, String> {
+    let held = held(root, file_name, inputs)?;
+    let Some(dir) = inputs.exporters else {
+        return Ok(Vec::new());
+    };
+    let now = SystemTime::now();
+    let mut given = Vec::new();
+    let mut timed = false;
+    for relative in &held.written {
+        let path = below(dir, relative);
+        let metadata = match fs::metadata(&path) {
+            Ok(metadata) if metadata.is_file() => metadata,
+            // nothing the pass left there (`current` found it as the pass left it)
+            Ok(_) => continue,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(format!("{relative}: {error}")),
+        };
+        fs::File::options()
+            .write(true)
+            .open(&path)
+            .and_then(|file| file.set_modified(now))
+            .map_err(|error| format!("{relative} could not take this start's time: {error}"))?;
+        timed |= metadata.len() > WHOLE_EXPORT_HASH;
+        given.push(relative.clone());
+    }
+    if timed {
+        // recorded again as it is now: `held` has just found it as recorded, but for these times
+        let mut recorded = held.recorded;
+        recorded["exports"]["touched"] = Value::from(export_state(dir, &held.touched)?);
+        crate::config::write_json(&record_path(root, file_name), &recorded)?;
+    }
+    Ok(given)
+}
+
+/// A record that holds: what it says, and what its pass used and wrote in the export folder.
+struct Held {
+    recorded: Value,
+    touched: BTreeSet<(Touch, String)>,
+    written: BTreeSet<String>,
+}
+
+fn held(root: &Path, file_name: &str, inputs: &PassInputs) -> Result<Held, String> {
     let path = record_path(root, file_name);
     let bytes = fs::read(&path).map_err(|error| format!("{}: {error}", path.display()))?;
     let recorded: Value =
@@ -206,13 +344,16 @@ pub fn current(root: &Path, file_name: &str, inputs: &PassInputs) -> Result<(), 
     if recorded["scheme"] != SCHEME {
         return Err("the record is of another scheme".into());
     }
-    // the paths the last pass used in the export folder, to be looked at again
-    let touched = match (&inputs.exporters, recorded_touches(&recorded["exports"])) {
-        (None, _) => BTreeSet::new(),
-        (Some(_), Some(touched)) => touched,
+    // the paths the last pass used in the export folder, to be looked at again, and the files it wrote
+    let (touched, written) = match (&inputs.exporters, recorded_touches(&recorded["exports"])) {
+        (None, _) => (BTreeSet::new(), BTreeSet::new()),
+        (Some(_), Some(touched)) => {
+            let written = recorded_written(&recorded["exports"], &touched)?;
+            (touched, written)
+        }
         (Some(_), None) => return Err("exports differs from the last pass".into()),
     };
-    let now = capture(root, file_name, inputs, &touched)?;
+    let now = capture(root, file_name, inputs, &touched, &written)?;
     for key in [
         "scheme",
         "target",
@@ -222,11 +363,24 @@ pub fn current(root: &Path, file_name: &str, inputs: &PassInputs) -> Result<(), 
         "files",
         "exports",
     ] {
-        if recorded.get(key) != now.get(key) {
+        if compared(&recorded, key) != compared(&now, key) {
             return Err(format!("{key} differs from the last pass"));
         }
     }
-    Ok(())
+    Ok(Held {
+        recorded,
+        touched,
+        written,
+    })
+}
+
+/// The part of a record `held` compares: of the export part its state (`touched`); which files the
+/// pass wrote is the record's own word (`recorded_written`), not a state.
+fn compared<'a>(record: &'a Value, key: &str) -> Option<&'a Value> {
+    match key {
+        "exports" => record.get(key).and_then(|exports| exports.get("touched")),
+        key => record.get(key),
+    }
 }
 
 /// Whether the live `<stem>.kfc` is the header the last successful pass left (its size and whole
@@ -258,6 +412,7 @@ fn capture(
     file_name: &str,
     inputs: &PassInputs,
     touched: &BTreeSet<(Touch, String)>,
+    written: &BTreeSet<String>,
 ) -> Result<Value, String> {
     let file = |suffix: &str| root.join(format!("{file_name}.{suffix}"));
     Ok(json!({
@@ -273,7 +428,7 @@ fn capture(
             "kfcResourcesBackup": identity(&file("kfc_resources.bak"))?,
         },
         "exports": match inputs.exporters {
-            Some(dir) => json!({"touched": export_state(dir, touched)?}),
+            Some(dir) => json!({"touched": export_state(dir, touched)?, "written": written}),
             None => Value::Null,
         },
     }))
@@ -364,15 +519,44 @@ fn recorded_touches(exports: &Value) -> Option<BTreeSet<(Touch, String)>> {
     Some(touched)
 }
 
+/// 0.2.0-dev.32.1: the files a record's pass wrote (`exports.written`, sorted). Each must be a path
+/// the pass used. A record from before has none: when its pass used no path of the export folder
+/// there is nothing to name, otherwise the pass runs once and records them.
+fn recorded_written(
+    exports: &Value,
+    touched: &BTreeSet<(Touch, String)>,
+) -> Result<BTreeSet<String>, String> {
+    let used = |name: &String| touched.contains(&(Touch::Path, name.clone()));
+    let Some(list) = exports.get("written") else {
+        return if touched.iter().any(|(touch, _)| *touch == Touch::Path) {
+            Err("the record does not say which export files its pass wrote".into())
+        } else {
+            Ok(BTreeSet::new())
+        };
+    };
+    list.as_array()
+        .and_then(|list| {
+            list.iter()
+                .map(|entry| entry.as_str().and_then(normalized).filter(used))
+                .collect::<Option<BTreeSet<_>>>()
+        })
+        .ok_or_else(|| "exports differs from the last pass".to_owned())
+}
+
+/// A path below the export folder from its `/`-joined parts.
+fn below(dir: &Path, relative: &str) -> PathBuf {
+    relative
+        .split('/')
+        .filter(|part| !part.is_empty())
+        .fold(dir.to_path_buf(), |path, part| path.join(part))
+}
+
 /// For each path the pass used, sorted: [kind, path, state now].
 fn export_state(dir: &Path, touched: &BTreeSet<(Touch, String)>) -> Result<Vec<Value>, String> {
     touched
         .iter()
         .map(|(touch, relative)| {
-            let path = relative
-                .split('/')
-                .filter(|part| !part.is_empty())
-                .fold(dir.to_path_buf(), |path, part| path.join(part));
+            let path = below(dir, relative);
             Ok(match touch {
                 Touch::Path => json!(["path", relative, path_state(&path)?]),
                 Touch::Listing => json!(["listing", relative, listing_state(&path)?]),
@@ -1158,6 +1342,331 @@ mod tests {
                 "{what}: must apply again"
             );
         }
+    }
+
+    /// Unified EML Tweaks' pass: what it wrote (its outputs, its settings copy, which it also read),
+    /// what it only read, and what it looked for and did not find.
+    fn tweaks_pass() -> ExportTouches {
+        let touches = pass_touches();
+        touches.path("unified-tweaks/pickaxe-fade.txt");
+        touches.path("unified-tweaks/loot-sync.txt");
+        for written in [
+            "xhl-area-harvest-family-manifest.tsv",
+            "auto-loot-plus-report.txt",
+            "unified-tweaks/ut-reference.txt",
+            "unified-tweaks/user-settings.json",
+            "unified-tweaks/pickaxe-fade.txt",
+        ] {
+            touches.wrote(written);
+        }
+        touches
+    }
+
+    const TWEAKS_WROTE: [&str; 5] = [
+        "auto-loot-plus-report.txt",
+        "unified-tweaks/pickaxe-fade.txt",
+        "unified-tweaks/user-settings.json",
+        "unified-tweaks/ut-reference.txt",
+        "xhl-area-harvest-family-manifest.tsv",
+    ];
+
+    fn modified(path: &Path) -> std::time::SystemTime {
+        fs::metadata(path).unwrap().modified().unwrap()
+    }
+
+    /// Every file of the export folder as an earlier start left it: an hour older.
+    fn an_hour_older(dir: &Path) {
+        for entry in fs::read_dir(dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                an_hour_older(&path);
+            } else {
+                let time = modified(&path) - std::time::Duration::from_secs(3600);
+                fs::File::options()
+                    .write(true)
+                    .open(&path)
+                    .unwrap()
+                    .set_modified(time)
+                    .unwrap();
+            }
+        }
+    }
+
+    /// 0.2.0-dev.32.1 (fix-eml-reuse decision 1): Unified EML Tweaks' `ut_native.dll` trusts
+    /// `pickaxe-fade.txt` and `user-settings.json` only when their last-write time is not older than
+    /// the game process (GetFileAttributesExA's ftLastWriteTime against GetProcessTimes' creation time,
+    /// CompareFileTime), so on a start that reused the pass its pickaxe fade and its settings copy
+    /// were "from an earlier launch". A reused pass now leaves what it wrote as a pass of this start
+    /// would: those files get this start's time; what it only read or looked for, and runtime mods'
+    /// files, keep theirs; nothing's content changes; the record of small files stays as it is.
+    #[test]
+    fn a_reused_pass_gives_the_files_it_wrote_this_starts_time() {
+        let g = game();
+        let exports = g.exports.clone();
+        fs::write(exports.join("unified-tweaks/pickaxe-fade.txt"), b"active 1").unwrap();
+        fs::write(exports.join("unified-tweaks/loot-sync.txt"), b"L 1 250 4").unwrap();
+        record(
+            &g.root,
+            "enshrouded",
+            &inputs("f1", Some(&exports)),
+            &tweaks_pass(),
+        )
+        .unwrap();
+        let recorded: Value =
+            serde_json::from_slice(&fs::read(record_path(&g.root, "enshrouded")).unwrap()).unwrap();
+        assert_eq!(
+            recorded["exports"]["written"],
+            json!(TWEAKS_WROTE),
+            "{recorded}"
+        );
+        let written = fs::read(record_path(&g.root, "enshrouded")).unwrap();
+        for start in 1..=2 {
+            play_a_session(&g, start);
+            an_hour_older(&exports);
+            let read_only = modified(&exports.join("unified-tweaks/loot-sync.txt"));
+            let runtime = modified(&exports.join("unified-tweaks-live/level-limit.txt"));
+            let contents: Vec<Vec<u8>> = TWEAKS_WROTE
+                .iter()
+                .map(|file| fs::read(exports.join(file)).unwrap())
+                .collect();
+            // the game process of this start
+            let launch = std::time::SystemTime::now();
+            assert_eq!(
+                reuse(&g.root, "enshrouded", &inputs("f1", Some(&exports))),
+                Ok(TWEAKS_WROTE.iter().map(|file| file.to_string()).collect()),
+                "start {start}"
+            );
+            for file in TWEAKS_WROTE {
+                assert!(
+                    modified(&exports.join(file)) >= launch,
+                    "start {start}: {file} is written in this start"
+                );
+            }
+            assert_eq!(
+                modified(&exports.join("unified-tweaks/loot-sync.txt")),
+                read_only,
+                "a file the pass only read keeps its time"
+            );
+            assert_eq!(
+                modified(&exports.join("unified-tweaks-live/level-limit.txt")),
+                runtime,
+                "a runtime mod's file keeps its time"
+            );
+            assert!(
+                !exports
+                    .join("unified-tweaks/settings-last-launch.json")
+                    .exists()
+            );
+            for (file, bytes) in TWEAKS_WROTE.iter().zip(&contents) {
+                assert_eq!(&fs::read(exports.join(file)).unwrap(), bytes, "{file}");
+            }
+            assert!(
+                fs::read(record_path(&g.root, "enshrouded")).unwrap() == written,
+                "the record of small files stays as it is"
+            );
+            assert_eq!(
+                current(&g.root, "enshrouded", &inputs("f1", Some(&exports))),
+                Ok(())
+            );
+        }
+    }
+
+    /// The record is checked before any time changes: an output that changed means a pass, and no
+    /// file the last pass wrote looks written in this start.
+    #[test]
+    fn a_reuse_checks_the_contents_before_it_gives_a_time() {
+        let g = game();
+        let exports = g.exports.clone();
+        fs::write(exports.join("unified-tweaks/pickaxe-fade.txt"), b"active 1").unwrap();
+        fs::write(exports.join("unified-tweaks/loot-sync.txt"), b"L 1 250 4").unwrap();
+        record(
+            &g.root,
+            "enshrouded",
+            &inputs("f1", Some(&exports)),
+            &tweaks_pass(),
+        )
+        .unwrap();
+        an_hour_older(&exports);
+        rewrite_keeping_time(
+            &exports.join("unified-tweaks/pickaxe-fade.txt"),
+            b"active 2",
+        );
+        let before: Vec<_> = TWEAKS_WROTE
+            .iter()
+            .map(|file| modified(&exports.join(file)))
+            .collect();
+        assert_eq!(
+            reuse(&g.root, "enshrouded", &inputs("f1", Some(&exports))),
+            Err("exports differs from the last pass".to_owned())
+        );
+        let after: Vec<_> = TWEAKS_WROTE
+            .iter()
+            .map(|file| modified(&exports.join(file)))
+            .collect();
+        assert_eq!(before, after);
+    }
+
+    /// What `io.export_copy`, `io.export_rename` and `io.export_delete` do to a file's last-write time:
+    /// a copy has its source's (Windows' CopyFile keeps it), a renamed file keeps its own, a deleted
+    /// file is gone. So a copy of a file the pass wrote is written in this start, a copy of an older
+    /// file is not.
+    #[test]
+    fn copies_renames_and_deletes_carry_whether_the_pass_wrote_a_file() {
+        let touches = ExportTouches::default();
+        touches.wrote("scratch/a.txt");
+        touches.copied("scratch/a.txt", "scratch/b.txt");
+        touches.copied("older.txt", "scratch/copy-of-older.txt");
+        touches.renamed("scratch/b.txt", "scratch/c.txt");
+        touches.wrote("scratch/e.txt");
+        touches.deleted("scratch/e.txt");
+        // an older file takes the deleted one's name: it keeps its own time
+        touches.wrote("scratch/d.txt");
+        touches.deleted("scratch/d.txt");
+        touches.renamed("older-too.txt", "scratch/d.txt");
+        touches.wrote(".\\scratch//f.txt");
+        assert_eq!(
+            touches.written().into_iter().collect::<Vec<_>>(),
+            ["scratch/a.txt", "scratch/c.txt", "scratch/f.txt"]
+        );
+        // a name the record cannot hold
+        touches.wrote("../outside.txt");
+        let g = game();
+        let exports = g.exports.clone();
+        assert!(
+            record(
+                &g.root,
+                "enshrouded",
+                &inputs("f1", Some(&exports)),
+                &touches
+            )
+            .is_err()
+        );
+    }
+
+    /// A record from before 0.2.0-dev.32.1 does not say which files its pass wrote: when its pass used
+    /// a path of the export folder, the start runs the pass once (it then records them); when it used
+    /// none, there is nothing to give a time and the record holds. A file in the list that the pass
+    /// did not use is a record that cannot be trusted.
+    #[test]
+    fn a_record_without_the_files_its_pass_wrote() {
+        let g = game();
+        let exports = g.exports.clone();
+        let path = record_path(&g.root, "enshrouded");
+        let strip = |change: fn(&mut Value)| {
+            let mut value: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+            change(&mut value);
+            fs::write(&path, value.to_string()).unwrap();
+        };
+        record(
+            &g.root,
+            "enshrouded",
+            &inputs("f1", Some(&exports)),
+            &tweaks_pass(),
+        )
+        .unwrap();
+        strip(|value| {
+            value["exports"].as_object_mut().unwrap().remove("written");
+        });
+        assert_eq!(
+            current(&g.root, "enshrouded", &inputs("f1", Some(&exports))),
+            Err("the record does not say which export files its pass wrote".to_owned())
+        );
+        assert!(reuse(&g.root, "enshrouded", &inputs("f1", Some(&exports))).is_err());
+
+        record(
+            &g.root,
+            "enshrouded",
+            &inputs("f1", Some(&exports)),
+            &tweaks_pass(),
+        )
+        .unwrap();
+        strip(|value| value["exports"]["written"] = json!(["unified-tweaks-live/level-limit.txt"]));
+        assert!(current(&g.root, "enshrouded", &inputs("f1", Some(&exports))).is_err());
+
+        let listed = ExportTouches::default();
+        listed.listing("unified-tweaks");
+        record(
+            &g.root,
+            "enshrouded",
+            &inputs("f1", Some(&exports)),
+            &listed,
+        )
+        .unwrap();
+        strip(|value| {
+            value["exports"].as_object_mut().unwrap().remove("written");
+        });
+        assert_eq!(
+            reuse(&g.root, "enshrouded", &inputs("f1", Some(&exports))),
+            Ok(Vec::new())
+        );
+    }
+
+    /// A file over 16 MiB is known by its time too: after a reused pass gives it this start's time,
+    /// the record takes that time, so the next start reuses the pass again.
+    #[test]
+    fn a_large_file_the_pass_wrote_takes_the_time_in_the_record_too() {
+        let g = game();
+        let exports = g.exports.clone();
+        let big = exports.join("unified-tweaks/big.bin");
+        fs::write(&big, vec![1u8; (WHOLE_EXPORT_HASH + 1) as usize]).unwrap();
+        // the pass of an earlier start
+        an_hour_older(&exports);
+        let touches = pass_touches();
+        touches.path("unified-tweaks/big.bin");
+        touches.wrote("unified-tweaks/big.bin");
+        record(
+            &g.root,
+            "enshrouded",
+            &inputs("f1", Some(&exports)),
+            &touches,
+        )
+        .unwrap();
+        for start in 1..=3 {
+            let launch = std::time::SystemTime::now();
+            assert_eq!(
+                reuse(&g.root, "enshrouded", &inputs("f1", Some(&exports))),
+                Ok(vec!["unified-tweaks/big.bin".to_owned()]),
+                "start {start}"
+            );
+            assert!(modified(&big) >= launch, "start {start}");
+            assert_eq!(
+                current(&g.root, "enshrouded", &inputs("f1", Some(&exports))),
+                Ok(()),
+                "start {start}: the record holds after the reuse"
+            );
+        }
+        // anything else that gives it a new time still means a pass
+        later(&big);
+        assert!(current(&g.root, "enshrouded", &inputs("f1", Some(&exports))).is_err());
+    }
+
+    /// A file the pass wrote that cannot take this start's time (read-only now) means a pass, as a
+    /// file whose content changed does.
+    #[cfg(unix)]
+    #[test]
+    fn a_written_file_that_cannot_take_the_time_means_a_pass() {
+        use std::os::unix::fs::PermissionsExt;
+        let g = game();
+        let exports = g.exports.clone();
+        fs::write(exports.join("unified-tweaks/pickaxe-fade.txt"), b"active 1").unwrap();
+        fs::write(exports.join("unified-tweaks/loot-sync.txt"), b"L 1 250 4").unwrap();
+        record(
+            &g.root,
+            "enshrouded",
+            &inputs("f1", Some(&exports)),
+            &tweaks_pass(),
+        )
+        .unwrap();
+        let fade = exports.join("unified-tweaks/pickaxe-fade.txt");
+        fs::set_permissions(&fade, fs::Permissions::from_mode(0o444)).unwrap();
+        let result = reuse(&g.root, "enshrouded", &inputs("f1", Some(&exports)));
+        fs::set_permissions(&fade, fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(
+            result
+                .as_ref()
+                .is_err_and(|why| why.contains("unified-tweaks/pickaxe-fade.txt")),
+            "{result:?}"
+        );
     }
 
     #[test]

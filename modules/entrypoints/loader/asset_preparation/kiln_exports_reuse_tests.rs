@@ -243,10 +243,104 @@ return {}
             .collect::<Vec<_>>(),
         "{record}"
     );
+    // 0.2.0-dev.32.1: and the files it left as it wrote them: a.txt was written, copied to b.txt
+    // (a copy has its source's time), b.txt renamed to c.txt (a renamed file keeps its time), a.txt
+    // deleted, names.txt written
+    assert_eq!(
+        record["exports"]["written"],
+        json!(["scratch/c.txt", "scratch/names.txt"]),
+        "{record}"
+    );
     play_a_session(&game, 1);
     assert!(reused(&game));
     fs::write(exports(&game).join("scratch/new.txt"), b"x").unwrap();
     assert!(!reused(&game), "a file added to the folder the pass listed");
+}
+
+fn modified(path: &std::path::Path) -> std::time::SystemTime {
+    fs::metadata(path).unwrap().modified().unwrap()
+}
+
+/// Every file of the export folder as an earlier start left it: an hour older.
+fn an_hour_older(dir: &std::path::Path) {
+    for entry in fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            an_hour_older(&path);
+        } else {
+            let time = modified(&path) - std::time::Duration::from_secs(3600);
+            fs::File::options()
+                .write(true)
+                .open(&path)
+                .unwrap()
+                .set_modified(time)
+                .unwrap();
+        }
+    }
+}
+
+/// 0.2.0-dev.32.1 (fix-eml-reuse decision 1): Unified EML Tweaks' `ut_native.dll` takes
+/// `unified-tweaks/pickaxe-fade.txt` and `unified-tweaks/user-settings.json` only when their
+/// last-write time is not older than the game process ("pickaxe-fade.txt is from an earlier launch
+/// (the script did not write it this time)"), so on every start that reused the pass its pickaxe fade
+/// was the game's and its settings came from extended.mod.json. A start that reuses the pass now
+/// leaves what the pass wrote as a pass of this start would: those files have this start's time,
+/// unchanged; what the pass only read, and runtime mods' files, keep theirs.
+#[test]
+fn a_reused_pass_leaves_the_exports_it_wrote_written_in_this_start() {
+    let game = Game::new("exports-this-start");
+    exporter(&game);
+    runtime_exporter(&game);
+    // the player's saved settings, which the exporter reads
+    fs::create_dir_all(exports(&game).join("unified-tweaks")).unwrap();
+    fs::write(
+        exports(&game).join("unified-tweaks/user-settings.json"),
+        b"{\"a\":1}",
+    )
+    .unwrap();
+    run_startup(&game.0).unwrap();
+    assert_eq!(game.record()["status"], "applied", "{}", game.record());
+    assert_eq!(passes(&game), "1");
+    let wrote = [
+        "auto-loot-plus-report.txt",
+        "unified-tweaks/passes.txt",
+        "unified-tweaks/ut-reference.txt",
+        "xhl-area-harvest-family-manifest.tsv",
+    ];
+    for session in 1..=2 {
+        play_a_session(&game, session);
+        // what an earlier start left
+        an_hour_older(&exports(&game));
+        let read_only = modified(&exports(&game).join("unified-tweaks/user-settings.json"));
+        let runtime = modified(&exports(&game).join("unified-tweaks-live/level-limit.txt"));
+        let contents: Vec<Vec<u8>> = wrote
+            .iter()
+            .map(|file| fs::read(exports(&game).join(file)).unwrap())
+            .collect();
+        // this start's game process
+        let launch = std::time::SystemTime::now();
+        run_startup(&game.0).unwrap();
+        assert_eq!(passes(&game), "1", "start {} reused the pass", session + 1);
+        for (file, bytes) in wrote.iter().zip(&contents) {
+            let path = exports(&game).join(file);
+            assert!(
+                modified(&path) >= launch,
+                "start {}: {file} is written in this start",
+                session + 1
+            );
+            assert_eq!(&fs::read(&path).unwrap(), bytes, "{file}");
+        }
+        assert_eq!(
+            modified(&exports(&game).join("unified-tweaks/user-settings.json")),
+            read_only,
+            "a file the pass only read keeps its time"
+        );
+        assert_eq!(
+            modified(&exports(&game).join("unified-tweaks-live/level-limit.txt")),
+            runtime,
+            "a runtime mod's file keeps its time"
+        );
+    }
 }
 
 /// Kiln review (0.2.0-dev.31.12): the export API checks the export switch, not the package's

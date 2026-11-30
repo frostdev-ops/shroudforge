@@ -96,8 +96,17 @@ pub(super) fn already_applied(
         exports_enabled,
         exporters: (exports_enabled || export_pass_needed).then_some(exports.as_path()),
     };
-    match shroudforge_game_assets::prepared_stamp::current(game_directory, file_name, &inputs) {
-        Ok(()) => Ok(true),
+    // Kiln layer (0.2.0-dev.32.1): a start that reuses the pass gives the export files the pass wrote this start's
+    // time, as the pass would (native DLLs such as Unified EML Tweaks' read only an export written in their launch)
+    match shroudforge_game_assets::prepared_stamp::reuse(game_directory, file_name, &inputs) {
+        Ok(written) => {
+            if !written.is_empty() {
+                tracing::info!(target: "shroudforge::startup", target = file_name, files = written.len(),
+                    first = %written.iter().take(3).cloned().collect::<Vec<_>>().join(", "),
+                    "Startup asset pass reused; the export files it wrote are marked as written in this start");
+            }
+            Ok(true)
+        }
         Err(reason) => {
             tracing::info!(target: "shroudforge::startup", target = file_name, %reason,
                 "Startup asset mods are applied again");

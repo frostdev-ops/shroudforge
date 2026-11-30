@@ -318,6 +318,38 @@ Nothing the pass writes changes. Tests: `cargo test -p shroudforge-api --lib kil
 paths, a pass's record from snapshots, the budget, the file) and `cargo test -p shroudforge-modloader --lib
 the_pass_writes_its_change_journal` (a whole pass with a failing package, an unchanged start, a fixed one).
 
+## A reused pass leaves its exports as a pass of that start would (0.2.0-dev.32.1)
+
+A start skips an unchanged startup pass (since 0.2.0-dev.29.16; `modules/game-files/record_prepared_game_files.rs`,
+`<stem>.kfc.prepared.json`), and while exports are on its record holds what the pass used in the export folder (since
+0.2.0-dev.31.12). Upstream runs the pass at every start, so the files it exports are always written in the game's own
+launch, and a native DLL may rely on that. Unified EML Tweaks' `ut_native.dll` (2.1.2, Canarious) does: it takes
+`unified-tweaks/pickaxe-fade.txt` and `unified-tweaks/user-settings.json` only when their last-write time is not older
+than its process (`GetFileAttributesExA`'s `ftLastWriteTime` against `GetProcessTimes`' creation time, `CompareFileTime`
+below zero), so on every start that reused the pass it logged "pickaxe-fade.txt is from an earlier launch (the script did
+not write it this time); fade left as the game has it" and read its settings from `extended.mod.json` ("the script's copy
+of this launch was not found"). Its `loot-sync.txt` is checked by its content (the `L` line), not by its time.
+- **What the pass wrote.** The export API notes what each call that succeeded did to a file's last-write time
+  (`lua/bindings/io/manage_exports.rs` `note_written`; `ExportTouches::wrote`, `copied`, `renamed`, `deleted`):
+  `io.export` wrote it; a copy has its source's time (Windows' CopyFile keeps it), so it is the pass's when the source
+  is; a renamed file keeps its own; a deleted file is gone. The record names the files the pass wrote and left
+  (`exports.written`, sorted). The scheme stays `kiln-sf-prepared 3`: kiln-eml's proof of hosted output reads only
+  `files`, `target` and `build`.
+- **A start that skips the pass** (`prepared_stamp::reuse`, called by `already_applied`) checks the record as before
+  (each file's size and SHA-256; over 16 MiB its size, time and ends), then gives each of those files the start's time
+  as its last-write time. What the pass only read or looked for, and everything else in the export folder, keeps its
+  time, and no content changes. A file over 16 MiB takes the new time in the record too, so the next start reuses the
+  pass again. A file that cannot take the time (read-only) means the pass runs, as a changed one does. The log says
+  `Startup asset pass reused; the export files it wrote are marked as written in this start files=<n> first=<names>`.
+- **A record from before** (no `exports.written`) runs the pass once when its pass used a path of the export folder
+  ("the record does not say which export files its pass wrote"); one whose pass used none still holds.
+
+Tests: `cargo test -p shroudforge-game-assets --lib prepared_stamp` (the record names what the pass wrote; a reused
+pass gives those files the start's time, and only those, over two starts; the contents are checked first; copies,
+renames and deletes; a record without the list; a file over 16 MiB; a file that cannot take the time) and
+`cargo test -p shroudforge-modloader --lib kiln_exports_reuse` (whole passes: Unified EML Tweaks' shape over two
+reused starts; every export call's effect in the record).
+
 ## Merging upstream
 
 ```

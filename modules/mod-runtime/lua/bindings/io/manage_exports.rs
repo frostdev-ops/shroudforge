@@ -9,6 +9,8 @@ pub(super) fn lua_export(lua: &mlua::Lua, args: FunctionArgs) -> mlua::Result<()
     let path = args.get::<String>(0)?;
     let buffer = args.get::<Either<&[u8], &Buffer>>(1)?;
     note(lua, false, &path);
+    // Kiln layer: the name, for `note_written` once the file is written
+    let written = path.clone();
 
     let export_dir = &app_state.export_dir();
 
@@ -41,6 +43,7 @@ pub(super) fn lua_export(lua: &mlua::Lua, args: FunctionArgs) -> mlua::Result<()
                 .map_err(|e| LuaError::generic(format!("failed to write file: {e}")))?;
         }
     }
+    note_written(lua, Written::File(&written));
 
     Ok(())
 }
@@ -176,7 +179,9 @@ pub(super) fn lua_export_rename(lua: &mlua::Lua, args: FunctionArgs) -> mlua::Re
         return Err(LuaError::generic("destination export file already exists"));
     }
     std::fs::rename(source, destination)
-        .map_err(|error| LuaError::generic(format!("export file could not be renamed: {error}")))
+        .map_err(|error| LuaError::generic(format!("export file could not be renamed: {error}")))?;
+    note_written(lua, Written::Rename(&source_name, &destination_name));
+    Ok(())
 }
 
 pub(super) fn lua_export_copy(lua: &mlua::Lua, args: FunctionArgs) -> mlua::Result<()> {
@@ -191,8 +196,9 @@ pub(super) fn lua_export_copy(lua: &mlua::Lua, args: FunctionArgs) -> mlua::Resu
         return Err(LuaError::generic("destination export file already exists"));
     }
     std::fs::copy(source, destination)
-        .map(|_| ())
-        .map_err(|error| LuaError::generic(format!("export file could not be copied: {error}")))
+        .map_err(|error| LuaError::generic(format!("export file could not be copied: {error}")))?;
+    note_written(lua, Written::Copy(&source_name, &destination_name));
+    Ok(())
 }
 
 pub(super) fn lua_export_delete(lua: &mlua::Lua, args: FunctionArgs) -> mlua::Result<()> {
@@ -201,7 +207,9 @@ pub(super) fn lua_export_delete(lua: &mlua::Lua, args: FunctionArgs) -> mlua::Re
     note(lua, false, &argument);
     let path = checked_export_file(&root, &argument)?;
     std::fs::remove_file(path)
-        .map_err(|error| LuaError::generic(format!("export file could not be deleted: {error}")))
+        .map_err(|error| LuaError::generic(format!("export file could not be deleted: {error}")))?;
+    note_written(lua, Written::Delete(&argument));
+    Ok(())
 }
 
 pub(super) fn lua_read_export_to_string(
@@ -237,15 +245,50 @@ fn note(lua: &mlua::Lua, listing: bool, relative: &str) {
     let Some(touches) = app_state.export_touches() else {
         return;
     };
-    let Ok(relative) = sanitize_path(Path::new(relative)) else {
+    let Some(relative) = noted_name(relative) else {
         return;
     };
-    let relative = relative.as_str().replace('\\', "/");
     if listing {
         touches.listing(&relative);
     } else {
         touches.path(&relative);
     }
+}
+
+/// Kiln layer (0.2.0-dev.32.1): what a pregame pass's export call did to a file's last-write time,
+/// noted once the call succeeded, so that a start that reuses the pass gives the files it wrote this
+/// start's time, as the pass would (`prepared_stamp::reuse`).
+enum Written<'a> {
+    /// `io.export`
+    File(&'a str),
+    /// `io.export_copy`: source, destination
+    Copy(&'a str, &'a str),
+    /// `io.export_rename`: source, destination
+    Rename(&'a str, &'a str),
+    /// `io.export_delete`
+    Delete(&'a str),
+}
+
+fn note_written(lua: &mlua::Lua, written: Written) {
+    let app_state = lua.app_data_ref::<AppState>().unwrap();
+    let Some(touches) = app_state.export_touches() else {
+        return;
+    };
+    let name = |relative: &str| noted_name(relative).unwrap_or_else(|| relative.to_owned());
+    match written {
+        Written::File(path) => touches.wrote(&name(path)),
+        Written::Copy(from, to) => touches.copied(&name(from), &name(to)),
+        Written::Rename(from, to) => touches.renamed(&name(from), &name(to)),
+        Written::Delete(path) => touches.deleted(&name(path)),
+    }
+}
+
+/// A path below the export folder as the record names it (`/` between its parts); None for one the
+/// export API refuses.
+fn noted_name(relative: &str) -> Option<String> {
+    sanitize_path(Path::new(relative))
+        .ok()
+        .map(|relative| relative.as_str().replace('\\', "/"))
 }
 
 fn sanitize_path(path: &Path) -> std::io::Result<PathBuf> {
