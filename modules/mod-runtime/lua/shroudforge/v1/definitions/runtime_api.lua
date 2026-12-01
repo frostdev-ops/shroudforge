@@ -297,7 +297,7 @@ function runtime.network.status() end
 ---@field reliable boolean? Reliable, ordered delivery on this peer/channel; default true.
 --- Send raw bytes to a Steam peer. This is a separate Steam P2P session, not an Enshrouded game packet. True means Steam accepted the send request, not that the peer acknowledged it.
 ---@param peer_steam_id string Decimal SteamID64 from runtime.network.status().local_steam_id on the remote process.
----@param payload string Binary-safe Lua string, maximum 512 KiB.
+---@param payload string Binary-safe Lua string, maximum 16 MiB as a complete transport message.
 ---@param options RuntimeNetworkSendOptions?
 ---@return boolean ok
 ---@return string? reason
@@ -305,7 +305,7 @@ function runtime.network.send(peer_steam_id, payload, options) end
 --- Send a UTF-8 text message from this mod to a named mod on a specific Steam peer. The destination mod receives it through receive_mod; this does not broadcast or identify the human player beyond their SteamID64.
 ---@param peer_steam_id string Decimal SteamID64 of the specific client or server process.
 ---@param target_mod_id string Mod ID installed on the receiving process.
----@param payload string UTF-8 text, maximum 512 KiB including protocol envelope.
+---@param payload string UTF-8 text. The complete routed transport message is limited to 16 MiB.
 ---@param options RuntimeNetworkSendOptions? Only reliable is used; destination channel is derived from target_mod_id.
 ---@return boolean ok
 ---@return string? reason
@@ -1024,6 +1024,40 @@ function runtime.world.entity.destroy(entity_handle) end
 --- @return boolean ok
 --- @return string? reason
 function runtime.world.entity.destroy(position, rotation, bounds, tracking_id, feedback_id) end
+
+--- @class RuntimeWorldEntityChangeJob
+local RuntimeWorldEntityChangeJob = {}
+--- Nil while the change waits or runs. Then `{ok = true, handle = integer?, seconds = number}`, with
+--- the new prop's handle for a spawn, or `{error = string, seconds = number}`. `seconds` is how long
+--- the change ran on the background thread.
+--- @return table?
+function RuntimeWorldEntityChangeJob:result() end
+
+--- Spawn like `spawn`, without waiting on the mods' update loop: the spawn and the wait for its live
+--- ECS record run on a background thread, and the job's `result()` gives the handle during a later
+--- update. Changes started with `start_spawn` and `start_destroy` run one at a time, in the order they
+--- were started, for all mods. At most 256 may wait at once; a finished change counts until its
+--- result is read or its job is released. Availability is that of `runtime.world.entity.spawn`.
+--- The job is bound to the world session active at this call. If that session changes before the
+--- native operation is submitted, `result()` returns a stale-session error without publishing it.
+--- @param template_uuid_high_hex string
+--- @param template_uuid_low_hex string
+--- @param position number[] Three world coordinates.
+--- @param rotation number[] Non-zero quaternion x,y,z,w; KFC Runtime normalizes it before dispatch.
+--- @param tracking_id integer
+--- @param flags integer
+--- @return RuntimeWorldEntityChangeJob? job
+--- @return string? reason
+function runtime.world.entity.start_spawn(template_uuid_high_hex, template_uuid_low_hex, position, rotation, tracking_id, flags) end
+
+--- Destroy like `destroy(entity_handle)`, without waiting on the mods' update loop: the removal and
+--- the check that the handle disappeared run on the background thread of `start_spawn`, in the same
+--- order. Availability is that of `runtime.world.entity.destroy`.
+--- The job is bound to the world session active at this call and rejects execution after a session change.
+--- @param entity_handle integer Handle returned by query_props, spawn or a start_spawn result.
+--- @return RuntimeWorldEntityChangeJob? job
+--- @return string? reason
+function runtime.world.entity.start_destroy(entity_handle) end
 
 --- Dispatch the profile's finish-building operation in a validated live actor placement context.
 --- @param complete boolean

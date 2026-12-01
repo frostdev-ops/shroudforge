@@ -14,10 +14,11 @@ import type { ModInfo } from './mod-types'
 import { logUiEvent } from '../../logging/ui/log-ui-event'
 import { Chirper } from '../../notifications/ui/show-notice-popup'
 import { useNotifications } from '../../notifications/ui/read-notifications'
+import { useUpdateQueueToasts } from '../../updater/ui/use-update-queue-toasts'
 import { Toasts, useCommandToasts } from '../../notifications/ui/show-toasts'
 import { Nav, NavGroup } from '../../ui-resources/show-navigation'
 import { ModIcon } from './show-mod-icon'
-import { ModPage } from './show-mod'
+import { ModPage, NativeModPage } from './show-mod'
 import { useUiUpdates } from './receive-ui-updates'
 import { RemoteTargetSwitch, ServerAdminVisual, TopBar } from './show-top-bar'
 import { Page } from './show-page'
@@ -26,11 +27,26 @@ import { compatibilityNavigationStatus } from './show-compatibility'
 import type { CompatibilityTab } from './show-compatibility'
 import { PageZoomProvider } from '../../ui-resources/show-page-header'
 import { FeatureBanner } from '../../ui-resources/show-feature-banner'
+import { Segmented } from '../../ui-resources/choose-segment'
 import { Icon } from '../../ui-resources/show-icon'
 import type { TranslationKey } from '../../ui-resources/i18n'
 import { DEFAULT_WIKI_CATEGORY } from '../../wiki/mediawiki-api'
 import { createRoot } from 'react-dom/client'
+import flyingDragon from '../../../assets/flying_dragon.svg'
+import shroudEditHammer from '../../../assets/shroudedit-hammer.png'
+import { ThemeEffects } from './themes/theme-effects'
+import {
+  SentryConsentDialog,
+  saveSentrySettings,
+  type ShroudForgeWelcomeMod,
+} from './show-sentry-settings'
+import { isAnimatedTheme, themeForTarget } from './themes/theme-types'
+import type { AnimatedThemeId, ThemeId } from './themes/theme-types'
+import type { UpdaterCommand } from '../../updater/ui/update-types'
 import './styles.css'
+
+const SHOW_SHROUDEDIT_COMING_SOON = true
+const SHROUDEDIT_SUPPORT_EMAIL = 'support@shroudedit.com'
 
 function runtimeProblemMessage(code: RuntimeProblemCode | undefined): TranslationKey {
   switch (code) {
@@ -53,6 +69,8 @@ export function App() {
   const { t, setLocale } = useI18n()
   const [data, setData] = useState<Snapshot>(empty)
   const [page, setPage] = useState<PageId>('news')
+  const [discoverHomeRequest, setDiscoverHomeRequest] = useState(0)
+  const [installedTab, setInstalledTab] = useState<'mods' | 'schematics' | 'modpacks'>('mods')
   const [selectedMod, setSelectedMod] = useState<string | null>(null)
   const [selectedWikiArticle, setSelectedWikiArticle] = useState<string | null>(null)
   const [wikiCategory, setWikiCategory] = useState(DEFAULT_WIKI_CATEGORY)
@@ -67,17 +85,32 @@ export function App() {
   const [serverAdminLoginPending, setServerAdminLoginPending] = useState(false)
   const [serverAdminLoginError, setServerAdminLoginError] = useState<string | null>(null)
   const [confirmServerVanilla, setConfirmServerVanilla] = useState(false)
+  const [shroudForgeModsWelcomeOpen, setShroudForgeModsWelcomeOpen] = useState(false)
   const pendingServerLogin = useRef<string | null>(null)
+  const pendingDragonRequest = useRef<string | null>(null)
+  const pendingThemeEffects = useRef(new Map<string, AnimatedThemeId>())
+  const pendingThemeSettings = useRef(new Map<string, { key: 'clientTheme' | 'serverTheme' | 'christmas'; value: ThemeId | boolean; previous: ThemeId | boolean }>())
+  const themeEffectSequence = useRef(0)
+  const selectedTheme = themeForTarget(
+    settings.modulePreferences?.themes as Record<string, unknown> | undefined,
+    remoteTarget,
+  )
+  const christmasEnabled = settings.modulePreferences?.themes?.christmas === true
+  const selectedThemeRef = useRef<ThemeId>(selectedTheme)
+  selectedThemeRef.current = selectedTheme
+  const [themeBurst, setThemeBurst] = useState<{ id: number; theme: AnimatedThemeId } | null>(null)
+  const [dragonFlight, setDragonFlight] = useState(0)
   const [read, setRead] = useState<Record<'client' | 'server', string[]>>({
     client: [],
     server: [],
   })
   const previousBannerKey = useRef<string | null>(null)
   const {
-    message: saveMessage,
+    messages: saveMessages,
     notifyCommandResult,
     dismissCommandToast,
   } = useCommandToasts()
+  useUpdateQueueToasts(data.updateQueue, notifyCommandResult)
   useUiUpdates({
     data,
     setData,
@@ -107,6 +140,33 @@ export function App() {
         message?: string
         groupName?: string
       }>).detail
+      const pendingThemeSetting = result?.requestId
+        ? pendingThemeSettings.current.get(result.requestId)
+        : undefined
+      if (result?.requestId && pendingThemeSetting) {
+        pendingThemeSettings.current.delete(result.requestId)
+        if (!result.success) {
+          setSettings((current) => {
+            const themes = current.modulePreferences?.themes ?? {}
+            if (themes[pendingThemeSetting.key] !== pendingThemeSetting.value) return current
+            return {
+              ...current,
+              modulePreferences: {
+                ...current.modulePreferences,
+                themes: { ...themes, [pendingThemeSetting.key]: pendingThemeSetting.previous },
+              },
+            }
+          })
+        }
+      }
+      const requestedEffect = result?.requestId
+        ? pendingThemeEffects.current.get(result.requestId)
+        : undefined
+      if (result?.requestId && requestedEffect) {
+        pendingThemeEffects.current.delete(result.requestId)
+        if (result.success)
+          setThemeBurst({ id: ++themeEffectSequence.current, theme: requestedEffect })
+      }
       if (result?.requestId === pendingServerLogin.current) {
         pendingServerLogin.current = null
         setServerAdminLoginPending(false)
@@ -126,10 +186,75 @@ export function App() {
         setServerView(null)
         setServerAdminLoginError(result.message ?? 'Server admin access expired')
       }
+      if (result?.requestId === pendingDragonRequest.current) {
+        pendingDragonRequest.current = null
+        if (result.success && !settings.reducedMotion &&
+            !window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+          setDragonFlight((flight) => flight + 1)
+        }
+      }
     }
     window.addEventListener('shroudforge-command-result', onCommandResult)
     return () => window.removeEventListener('shroudforge-command-result', onCommandResult)
-  }, [remoteTarget])
+  }, [remoteTarget, settings.reducedMotion])
+
+  useEffect(() => {
+    if (!dragonFlight) return
+    const timeout = window.setTimeout(() => setDragonFlight(0), 9000)
+    return () => window.clearTimeout(timeout)
+  }, [dragonFlight])
+
+  useEffect(() => {
+    if (!themeBurst) return
+    const timeout = window.setTimeout(() => setThemeBurst(null), 4800)
+    return () => window.clearTimeout(timeout)
+  }, [themeBurst])
+
+  const rememberThemeEffectRequest = (requestId: string | void) => {
+    if (requestId && isAnimatedTheme(selectedThemeRef.current))
+      pendingThemeEffects.current.set(requestId, selectedThemeRef.current)
+  }
+  const onUpdaterCommand: UpdaterCommand = (command, payload = {}) => {
+    const requestId = postRequest(command, payload)
+    if (
+      (command === 'install-mod' && payload.contentType === 'mod') ||
+      command === 'install-selected-mods'
+    )
+      rememberThemeEffectRequest(requestId)
+    return requestId
+  }
+  const changeTheme = (theme: ThemeId) => {
+    const key = remoteTarget === 'client' ? 'clientTheme' : 'serverTheme'
+    const themes = settings.modulePreferences?.themes ?? {}
+    const previous = themeForTarget(themes, remoteTarget)
+    if (theme === previous) return
+    setSettings((current) => ({
+      ...current,
+      modulePreferences: {
+        ...current.modulePreferences,
+        themes: { ...(current.modulePreferences?.themes ?? {}), [key]: theme },
+      },
+    }))
+    const requestId = postRequest('save-setting', {
+      scope: 'module', module: 'themes', key, value: theme,
+    })
+    pendingThemeSettings.current.set(requestId, { key, value: theme, previous })
+  }
+  const changeChristmas = (enabled: boolean) => {
+    const previous = settings.modulePreferences?.themes?.christmas === true
+    if (enabled === previous) return
+    setSettings((current) => ({
+      ...current,
+      modulePreferences: {
+        ...current.modulePreferences,
+        themes: { ...(current.modulePreferences?.themes ?? {}), christmas: enabled },
+      },
+    }))
+    const requestId = postRequest('save-setting', {
+      scope: 'module', module: 'themes', key: 'christmas', value: enabled,
+    })
+    pendingThemeSettings.current.set(requestId, { key: 'christmas', value: enabled, previous })
+  }
 
   useEffect(() => {
     const onRemoteModData = (event: Event) => {
@@ -157,7 +282,7 @@ export function App() {
         const updated = detail.mod
         setServerView((current) =>
           current
-            ? { ...current, mods: current.mods.map((mod) => (mod.id === updated.id ? updated : mod)) }
+            ? { ...current, mods: current.mods.map((mod) => ((mod.instanceKey ?? mod.id) === (updated.instanceKey ?? updated.id) ? updated : mod)) }
             : current,
         )
       } else if (detail?.serverRights) {
@@ -219,6 +344,70 @@ export function App() {
   const displayedMods = activeData.mods
   const vanillaKey = remoteTarget === 'server' ? 'vanillaServer' : 'vanillaClient'
   const vanillaRequested = data.settings.modulePreferences?.modloaderUi?.[vanillaKey] === true
+  const gameModeDisabled = remoteTarget === 'server' && data.installationTarget !== 'server' &&
+    (!serverAdminAuthenticated || data.vanillaSession === true)
+  const localTarget = data.installationTarget === 'server' ? 'server' : 'client'
+  const localSentryConsentPending = data.version !== '' && data.sentryLocal.consentVersion < 1
+  const remoteSentryConsentPending = data.version !== '' &&
+    data.installationTarget === 'client' &&
+    remoteTarget === 'server' &&
+    serverAdminAuthenticated &&
+    data.remoteServerState === 'connected' &&
+    data.sentryRemote.consentVersion < 1
+  const sentryConsentScope = localSentryConsentPending
+    ? 'local'
+    : remoteSentryConsentPending
+      ? 'remote'
+      : null
+  const installedShroudForgeModIds = data.mods
+    .filter((mod) => !mod.packId && !mod.nativeOnly)
+    .map((mod) => mod.id)
+  const saveSentryConsent = (
+    value: import('../../loader-config/ui/loader-settings').SentrySettings,
+    target: 'local' | 'server',
+  ) => saveSentrySettings(value, target)
+  const finishSentryConsent = (
+    value: import('../../loader-config/ui/loader-settings').SentrySettings,
+  ) => {
+    if (sentryConsentScope === 'remote')
+      setData((current) => ({ ...current, sentryRemote: value }))
+    else {
+      setData((current) => ({ ...current, sentryLocal: value }))
+      setShroudForgeModsWelcomeOpen(true)
+    }
+  }
+  const installShroudForgeMods = (
+    mods: readonly ShroudForgeWelcomeMod[],
+  ) => {
+    const installedIds = new Set(installedShroudForgeModIds)
+    const selectedMods = mods.filter((mod) => !installedIds.has(mod.id))
+    if (selectedMods.length > 0) {
+      onUpdaterCommand('install-selected-mods', {
+        mods: selectedMods.map((mod) => ({ projectId: mod.id, title: mod.name })),
+      })
+    }
+    setShroudForgeModsWelcomeOpen(false)
+  }
+  const consentDialogScope = shroudForgeModsWelcomeOpen ? 'local' : sentryConsentScope
+  const consentDialogValue = consentDialogScope === 'remote'
+    ? data.sentryRemote
+    : data.sentryLocal
+  const consentDialogTarget = consentDialogScope === 'remote'
+    ? 'server'
+    : localTarget
+  const vanillaSessionActive = data.vanillaSession === true
+  const showVanillaBanner = vanillaRequested || vanillaSessionActive
+  const selectGameMode = (nextVanilla: boolean) => {
+    if (nextVanilla === vanillaRequested || gameModeDisabled) return
+    if (remoteTarget === 'server' && nextVanilla) {
+      setConfirmServerVanilla(true)
+      return
+    }
+    const requestId = postRequest('save-setting', {
+      scope: 'module', module: 'modloaderUi', key: vanillaKey, value: nextVanilla,
+    })
+    if (!nextVanilla) pendingDragonRequest.current = requestId
+  }
   useEffect(() => {
     if (!confirmServerVanilla) return
     const cancel = (event: KeyboardEvent) => {
@@ -260,7 +449,7 @@ export function App() {
       ? data.newsTemplates !== undefined
       : serverAdminAuthenticated && serverView !== null,
   )
-  const activeMod = displayedMods.find((mod) => mod.id === selectedMod)
+  const activeMod = displayedMods.find((mod) => (mod.instanceKey ?? mod.id) === selectedMod)
   const compatibilityStatus = compatibilityNavigationStatus(activeData)
   const runtimeCheck = activeData.configuration?.checks.find((check) => check.id === 'runtime')
   const clientRuntimeCheck = data.configuration?.checks.find((check) => check.id === 'runtime')
@@ -269,9 +458,7 @@ export function App() {
     [settings.targetUi],
   )
   const pageVisible = (id: PageId, target: 'client' | 'server' = remoteTarget) =>
-    (id === 'server-management'
-      ? target === 'server'
-      : isTargetUiVisible('pages', id, target, targetUi)) &&
+    isTargetUiVisible('pages', id === 'themes' ? 'settings' : id, target, targetUi) &&
     (id !== 'compatibility' ||
       ['modDetection', 'dllManager', 'modloaderUi', 'runtimeDiagnostics'].some((module) =>
         isTargetUiVisible('modules', module, target, targetUi),
@@ -316,11 +503,12 @@ export function App() {
   const profileWaitingForWorld = profileDiscovery?.state === 'waiting-for-world'
   const profileBetaActive = profileDiscovery?.state === 'beta-active'
   const profileDiscoveryPending = profileSearching || profileWaitingForWorld
-  const runtimeBannerKey = isTargetUiVisible('modules', 'runtimeDiagnostics', remoteTarget, targetUi) &&
+  const runtimeBannerKey = data.vanillaSession !== true &&
+    isTargetUiVisible('modules', 'runtimeDiagnostics', remoteTarget, targetUi) &&
     runtimeCheck?.state === 'warning'
     ? `runtime:${runtimeCheck.code ?? 'generic'}`
     : null
-  const profileBannerKey = runtimeCheck?.state !== 'warning' &&
+  const profileBannerKey = data.vanillaSession !== true && runtimeCheck?.state !== 'warning' &&
     profileDiscovery &&
     (profileDiscoveryPending || (profileBetaActive && !runtimeCheck?.code))
     ? `profile:${profileDiscovery.state}:${profileDiscovery.profileId ?? ''}`
@@ -416,12 +604,30 @@ export function App() {
       return
     }
     if (!pageVisible(next)) return
+    if (next === 'discover') setDiscoverHomeRequest((current) => current + 1)
     setSelectedMod(null)
     setSelectedWikiArticle(null)
     setPage(next)
   }
+  const changeInstalledTab = (tab: 'mods' | 'schematics' | 'modpacks') => {
+    if (
+      tab === 'schematics' &&
+      !(settings.modulePreferences?.schematics?.enabled ?? data.schematicsEnabled)
+    ) return
+    setInstalledTab(tab)
+    if (tab !== 'mods') setSelectedMod(null)
+  }
+  useEffect(() => {
+    if (
+      !(settings.modulePreferences?.schematics?.enabled ?? data.schematicsEnabled) &&
+      installedTab === 'schematics'
+    ) {
+      setInstalledTab('mods')
+    }
+  }, [data.schematicsEnabled, installedTab, settings.modulePreferences?.schematics?.enabled])
   const openWikiArticle = (articleId: string) =>
     navigateToWiki({ type: 'article', articleId })
+  const openWikiHelpArticle = pageVisible('wiki', wikiTarget()) ? openWikiArticle : undefined
   const openWikiCategory = (category: string) =>
     navigateToWiki({ type: 'category', category })
   const openCompatibility = (tab: CompatibilityTab) => {
@@ -446,8 +652,9 @@ export function App() {
     else if (action.kind === 'open-mod' && action.target) {
       if (activeData.mods.some((mod) => mod.id === action.target) && pageVisible('installed')) {
         setSelectedWikiArticle(null)
+        setInstalledTab('mods')
         setPage('installed')
-        setSelectedMod(action.target)
+        setSelectedMod(activeData.mods.find((mod) => mod.id === action.target)?.instanceKey ?? action.target)
       } else navigate('installed')
     } else if (
       action.kind === 'open-debug-console' &&
@@ -470,10 +677,15 @@ export function App() {
   }
 
   return (
-    <main className={`shell ${remoteTarget === 'server' ? 'server-target-active' : ''}`}>
+    <main className={`shell ${remoteTarget === 'server' ? 'server-target-active' : ''}${selectedTheme !== 'standard' ? ` theme-active-${selectedTheme}` : ''}`}>
+      <ThemeEffects theme={selectedTheme} burst={themeBurst} reducedMotion={settings.reducedMotion} />
+      {dragonFlight > 0 && (
+        <img key={dragonFlight} className="modded-dragon-flight"
+          src={flyingDragon} alt="" aria-hidden="true" draggable={false} />
+      )}
       <Toasts
         errors={activeData.configuration?.errors}
-        message={saveMessage}
+        messages={saveMessages}
         onDismissMessage={dismissCommandToast}
       />
       <TopBar
@@ -495,7 +707,9 @@ export function App() {
         }}
         onRemoteTargetChange={changeRemoteTarget}
         onOpenWikiCategory={openWikiCategory}
+        onOpenWikiArticle={openWikiHelpArticle}
         showChirper={pageVisible('news')}
+        christmasEnabled={christmasEnabled}
         isWikiPage={page === 'wiki'}
         unread={unread.length}
         severity={chirperSeverity}
@@ -511,21 +725,16 @@ export function App() {
         <div className="workspace">
           <aside className="sidebar">
             <div className="sidebar-target">
-              <button
-                className="button vanilla-mode-button"
-                disabled={remoteTarget === 'server' && data.installationTarget !== 'server' && (!serverAdminAuthenticated || data.vanillaSession === true)}
-                onClick={() => {
-                  if (remoteTarget === 'server' && !vanillaRequested) {
-                    setConfirmServerVanilla(true)
-                    return
-                  }
-                  postRequest('save-setting', {
-                    scope: 'module', module: 'modloaderUi', key: vanillaKey, value: !vanillaRequested,
-                  })
-                }}
+              <div className="remote-target game-mode-target" role="group"
+                aria-label={`${t('vanilla.enable')} / ${t('vanilla.button')}`}
               >
-                {t(vanillaRequested ? 'vanilla.enable' : 'vanilla.button')}
-              </button>
+                <button type="button" className={!vanillaRequested ? 'active' : ''}
+                  aria-pressed={!vanillaRequested} disabled={gameModeDisabled}
+                  onClick={() => selectGameMode(false)}>{t('vanilla.enable')}</button>
+                <button type="button" className={vanillaRequested ? 'active' : ''}
+                  aria-pressed={vanillaRequested} disabled={gameModeDisabled}
+                  onClick={() => selectGameMode(true)}>{t('vanilla.button')}</button>
+              </div>
               <RemoteTargetSwitch
                 remoteTarget={remoteTarget}
                 onChange={changeRemoteTarget}
@@ -562,7 +771,7 @@ export function App() {
               {pageVisible('settings') && <Nav
                 icon="settings"
                 label={t('nav.settings')}
-                active={!activeMod && page === 'settings'}
+                active={!activeMod && (page === 'settings' || page === 'themes')}
                 onClick={() => navigate('settings')}
               />}
               {pageVisible('server-management') && <Nav
@@ -612,18 +821,70 @@ export function App() {
               <div className="sidebar-mods">
                 {displayedMods.map((mod) => (
                   <button
-                    key={mod.id}
-                    className={`nav-item ${activeMod?.id === mod.id ? 'active' : ''}`}
-                    onClick={() => setSelectedMod(mod.id)}
+                    key={mod.instanceKey ?? mod.id}
+                    className={`nav-item ${activeMod?.instanceKey === mod.instanceKey ? 'active' : ''}`}
+                    onClick={() => {
+                      setInstalledTab('mods')
+                      setSelectedMod(mod.instanceKey ?? mod.id)
+                    }}
                   >
                     <ModIcon mod={mod} variant="nav" />
-                    <span>{mod.name}</span>
+                    <span>{mod.name}{mod.packId ? ` · ${mod.packId}` : ''}</span>
                   </button>
                 ))}
               </div>
             </NavGroup>}
           </aside>
           <section className="content">
+            {page === 'discover' && !activeMod && SHOW_SHROUDEDIT_COMING_SOON && (
+              <FeatureBanner
+                variant="promo"
+                brand="SHROUDEDIT"
+                title={t('discover.teaser.title')}
+                titleId="shroudedit-teaser-title"
+                description={t('discover.teaser.description')}
+                media={<img src={shroudEditHammer} alt="" />}
+                badge={t('discover.teaser.badge')}
+              >
+                <p className="feature-banner-contact">
+                  {t('discover.teaser.contact')}
+                </p>
+                <div className="feature-banner-actions">
+                  <button
+                    className="button ghost"
+                    type="button"
+                    onClick={() =>
+                      postRequest('open-url', {
+                        url: `mailto:${SHROUDEDIT_SUPPORT_EMAIL}`,
+                      })
+                    }
+                  >
+                    {SHROUDEDIT_SUPPORT_EMAIL}
+                  </button>
+                </div>
+              </FeatureBanner>
+            )}
+            {showVanillaBanner && (
+              <FeatureBanner
+                variant="warning"
+                brand="ShroudForge"
+                title={t(vanillaSessionActive ? 'vanilla.banner.title' : 'vanilla.banner.pendingTitle')}
+                titleId="vanilla-mode-banner-title"
+                description={t(!vanillaSessionActive
+                  ? 'vanilla.banner.pending'
+                  : vanillaRequested || remoteTarget !== localTarget
+                    ? 'vanilla.banner.select'
+                    : 'vanilla.banner.restart', {
+                  mode: t('vanilla.enable'),
+                  target: t(localTarget === 'server'
+                    ? 'settings.modules.serverTargetVisibility.serverTarget'
+                    : 'settings.modules.serverTargetVisibility.clientTarget'),
+                })}
+                media={<Icon name="warning" />}
+                badge={t('vanilla.button')}
+                role="status"
+              />
+            )}
             {showProfileDiscovery && (
               <FeatureBanner
                 variant={profileBetaActive ? 'warning' : 'info'}
@@ -703,16 +964,38 @@ export function App() {
               </FeatureBanner>
             )}
             {activeMod ? (
-              <ModPage
-                key={activeMod.id}
-                mod={activeMod}
-                status={activeData.configuration?.modStates?.[activeMod.id]}
-                dependencyStates={activeData.configuration?.modStates || {}}
-                remoteTarget={remoteTarget}
-              />
+              <>
+                {page === 'installed' && (
+                  <Segmented
+                    value={installedTab}
+                    onChange={(value) => changeInstalledTab(value as 'mods' | 'schematics' | 'modpacks')}
+                    items={[
+                      ['mods', t('installed.tab.mods')],
+                      ['modpacks', t('installed.tab.modpacks')],
+                      ...((settings.modulePreferences?.schematics?.enabled ?? activeData.schematicsEnabled)
+                        ? ([['schematics', t('installed.tab.schematics')]] as [string, string][])
+                        : []),
+                    ]}
+                  />
+                )}
+                {activeMod.nativeOnly ? <NativeModPage
+                  key={activeMod.instanceKey ?? activeMod.id}
+                  mod={activeMod}
+                  openDllManager={() => openCompatibility('dll-manager')}
+                  remoteTarget={remoteTarget}
+                /> : <ModPage
+                  key={activeMod.instanceKey ?? activeMod.id}
+                  mod={activeMod}
+                  status={activeData.configuration?.modStates?.[activeMod.instanceKey ?? activeMod.id] ?? activeData.configuration?.modStates?.[activeMod.id]}
+                  dependencyStates={activeData.configuration?.modStates || {}}
+                  remoteTarget={remoteTarget}
+                  onEnableRequest={rememberThemeEffectRequest}
+                />}
+              </>
             ) : (
               <Page
                 id={page}
+                discoverHomeRequest={discoverHomeRequest}
                 data={activeData}
                 settings={settings}
                 setSettings={setSettings}
@@ -722,6 +1005,7 @@ export function App() {
                 wikiCategory={wikiCategory}
                 selectWikiArticle={setSelectedWikiArticle}
                 openWikiArticle={openWikiArticle}
+                openWikiHelpArticle={openWikiHelpArticle}
                 openWikiCategory={openWikiCategory}
                 unread={unread}
                 read={read[remoteTarget]}
@@ -729,15 +1013,38 @@ export function App() {
                 runNoticeAction={runNoticeAction}
                 openNews={() => navigate('news')}
                 selectMod={setSelectedMod}
-                onUpdaterCommand={postRequest}
+                onUpdaterCommand={onUpdaterCommand}
+                themeTarget={remoteTarget}
+                selectedTheme={selectedTheme}
+                christmasEnabled={christmasEnabled}
+                onChristmasChange={changeChristmas}
+                onThemeChange={changeTheme}
+                onThemeTargetChange={changeRemoteTarget}
                 compatibilityTab={compatibilityTab}
                 setCompatibilityTab={setCompatibilityTab}
+                installedTab={installedTab}
+                setInstalledTab={changeInstalledTab}
                 serverAdminAuthenticated={serverAdminAuthenticated}
               />
             )}
           </section>
         </div>
       </PageZoomProvider>
+      {(sentryConsentScope || shroudForgeModsWelcomeOpen) && (
+        <SentryConsentDialog
+          page={shroudForgeModsWelcomeOpen ? 'mods' : 'consent'}
+          value={consentDialogValue}
+          target={consentDialogTarget}
+          saveTarget={shroudForgeModsWelcomeOpen ? 'local' : consentDialogScope === 'remote' ? 'server' : 'local'}
+          canInstallMods={data.release.updaterAvailable === true &&
+            data.settings.modulePreferences?.updates?.enabled === true}
+          installedModIds={installedShroudForgeModIds}
+          onSave={saveSentryConsent}
+          onSaved={finishSentryConsent}
+          onFinishMods={() => setShroudForgeModsWelcomeOpen(false)}
+          onInstallMods={installShroudForgeMods}
+        />
+      )}
       {confirmServerVanilla && (
         <div className="overlay server-admin-overlay" role="presentation">
           <section className="modal server-admin-modal" role="alertdialog" aria-modal="true"

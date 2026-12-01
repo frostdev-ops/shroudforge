@@ -14,6 +14,7 @@
             "news": true,
             "compatibility": true,
             "settings": true,
+            "server-management": false,
             "wiki": true,
             "discover": true,
             "installed": true,
@@ -26,6 +27,7 @@
             "debugConsole": true,
             "worldEditor": true,
             "modloaderUi": true,
+            "schematics": true,
             "wiki": true,
             "network": true,
             "runtimeDiagnostics": true,
@@ -39,6 +41,7 @@
             "news": true,
             "compatibility": true,
             "settings": true,
+            "server-management": true,
             "wiki": false,
             "discover": false,
             "installed": true,
@@ -51,6 +54,7 @@
             "debugConsole": true,
             "worldEditor": true,
             "modloaderUi": true,
+            "schematics": true,
             "wiki": false,
             "network": true,
             "runtimeDiagnostics": true,
@@ -293,6 +297,10 @@
     }
   },
   "modules": {
+    "schematics": {
+      "enabled": true,
+      "conversionMode": "automatic"
+    },
     "modDetection": {
       "enabled": true,
       "tolerateUnknownManifestFields": true
@@ -336,6 +344,11 @@
         "position": null
       }
     },
+    "themes": {
+      "clientTheme": "flameborn",
+      "serverTheme": "frostwing",
+      "christmas": true
+    },
     "wiki": {
       "enabled": true,
       "itemsPerPage": 30,
@@ -357,6 +370,16 @@
       "jobId": "runtime.overview",
       "requestId": 0
     },
+    "sentry": {
+      "enabled": false,
+      "consentVersion": 0,
+      "categories": {
+        "applicationErrors": true,
+        "modStartupErrors": true,
+        "updateFailures": true,
+        "selectedWarnings": true
+      }
+    },
     "gameProfileDiscovery": {
       "enabled": true
     },
@@ -377,6 +400,16 @@
         "latestRelease": null
       },
       "mods": {
+        "lastCheckAt": null,
+        "latestUpdates": [],
+        "lastCheckResult": null
+      },
+      "schematics": {
+        "lastCheckAt": null,
+        "latestUpdates": [],
+        "lastCheckResult": null
+      },
+      "modpacks": {
         "lastCheckAt": null,
         "latestUpdates": [],
         "lastCheckResult": null

@@ -8,6 +8,7 @@ import { Icon } from '../../ui-resources/show-icon'
 import { PageHeader } from '../../ui-resources/show-page-header'
 import { DependencyList } from './show-mod-dependencies'
 import { useEffect, useRef, useState } from 'react'
+import type { ReactNode } from 'react'
 import { Segmented } from '../../ui-resources/choose-segment'
 import { Card } from '../../ui-resources/show-card'
 import { WikiHelp } from '../../wiki/ui/show-wiki-help'
@@ -121,6 +122,7 @@ export type CompatibilityRowData = {
 export function Compatibility({
   data,
   wikiModuleSettings,
+  openWikiHelpArticle,
   openWikiCategory,
   news,
   openNews,
@@ -131,6 +133,7 @@ export function Compatibility({
 }: {
   data: Snapshot
   wikiModuleSettings?: WikiModuleSettings
+  openWikiHelpArticle?(articleId: string): void
   openWikiCategory(category: string): void
   news: NewsItem[]
   openNews(): void
@@ -399,19 +402,68 @@ export function Compatibility({
           ? 'neutral'
           : 'ok'
     return (
-      <section className="settings-module compatibility-section" key={id}>
-        <header>
-          <div>
-            <h3>{title}</h3>
-            <p className="hint">{description}</p>
-          </div>
-          <CompatibilityStatusBadge status={state} />
-        </header>
+      <Card key={id} title={title} actions={<CompatibilityStatusBadge status={state} />}>
+        <p className="hint settings-module-description">{description}</p>
         <div className="settings-options">
           {rows.map((row) => <CompatibilityRow key={row.id} row={row} />)}
         </div>
-      </section>
+      </Card>
     )
+  }
+  const tabItems: Array<[string, ReactNode]> = []
+  if (moduleVisible('modDetection')) {
+    tabItems.push(
+      [
+        'mod-detection',
+        <CompatibilityTabLabel
+          label={t('compatibility.tab.modDetection')}
+          status={modDetectionStatus(data)}
+        />,
+      ],
+      [
+        'dependencies',
+        <CompatibilityTabLabel
+          label={t('compatibility.tab.dependencies')}
+          status={dependencyStatus(data)}
+        />,
+      ],
+    )
+  }
+  if (moduleVisible('dllManager')) {
+    tabItems.push([
+      'dll-manager',
+      <CompatibilityTabLabel
+        label={t('compatibility.tab.dllManager')}
+        status={dllStatus}
+      />,
+    ])
+  }
+  if (target === 'server' && moduleVisible('network')) {
+    tabItems.push([
+      'multiplayer-versions',
+      <CompatibilityTabLabel
+        label={t('compatibility.tab.multiplayerVersions')}
+        status={multiplayerVersionsStatus(data)}
+      />,
+    ])
+  }
+  if (moduleVisible('modloaderUi')) {
+    tabItems.push([
+      'hotkeys',
+      <CompatibilityTabLabel
+        label={t('compatibility.tab.hotkeys')}
+        status={hasHotkeyConflicts(data) ? 'warning' : 'ok'}
+      />,
+    ])
+  }
+  if (moduleVisible('runtimeDiagnostics')) {
+    tabItems.push([
+      'engine',
+      <CompatibilityTabLabel
+        label={t('compatibility.tab.engine')}
+        status={engineStatus}
+      />,
+    ])
   }
   return (
     <>
@@ -440,64 +492,11 @@ export function Compatibility({
       {allowedTabs.length > 0 && <Segmented
         value={activeTab!}
         onChange={(value) => setTab(value as CompatibilityTab)}
-        items={[
-          ...(moduleVisible('modDetection') ? [
-          [
-            'mod-detection',
-            <CompatibilityTabLabel
-              label={t('compatibility.tab.modDetection')}
-              status={modDetectionStatus(data)}
-            />,
-          ],
-          [
-            'dependencies',
-            <CompatibilityTabLabel
-              label={t('compatibility.tab.dependencies')}
-              status={dependencyStatus(data)}
-            />,
-          ],
-          ] : []),
-          ...(moduleVisible('dllManager') ? [
-          [
-            'dll-manager',
-            <CompatibilityTabLabel
-              label={t('compatibility.tab.dllManager')}
-              status={dllStatus}
-            />,
-          ],
-          ] : []),
-          ...(target === 'server' && moduleVisible('network') ? [
-          [
-            'multiplayer-versions',
-            <CompatibilityTabLabel
-              label={t('compatibility.tab.multiplayerVersions')}
-              status={multiplayerVersionsStatus(data)}
-            />,
-          ],
-          ] : []),
-          ...(moduleVisible('modloaderUi') ? [
-          [
-            'hotkeys',
-            <CompatibilityTabLabel
-              label={t('compatibility.tab.hotkeys')}
-              status={hasHotkeyConflicts(data) ? 'warning' : 'ok'}
-            />,
-          ],
-          ] : []),
-          ...(moduleVisible('runtimeDiagnostics') ? [
-          [
-            'engine',
-            <CompatibilityTabLabel
-              label={t('compatibility.tab.engine')}
-              status={engineStatus}
-            />,
-          ],
-          ] : []),
-        ]}
+        items={tabItems}
       />}
       {activeTab === 'mod-detection' && (
         <div className="settings-module-list compatibility-sections">
-          {showWikiHelp && <WikiHelp articleId="mod-detection" moduleSettings={wikiModuleSettings} onOpenCategory={openWikiCategory} />}
+          {showWikiHelp && <WikiHelp articleId="mod-detection" moduleSettings={wikiModuleSettings} onOpenCategory={openWikiCategory} onOpenWikiArticle={openWikiHelpArticle} />}
           <Card title={t('compatibility.modDetection.title')}>
             <p className="hint settings-module-description">
               {t('compatibility.modDetection.description')}
@@ -529,15 +528,15 @@ export function Compatibility({
           <Card title={t('compatibility.modDetection.found')}>
             <p className="hint settings-module-description">{t('compatibility.modDetection.inventory')}</p>
             {data.mods.map((mod) => (
-              <div className="settings-option" key={mod.id}>
+              <div className="settings-option" key={mod.instanceKey ?? mod.id}>
                 <span className="compatibility-row-copy">
                   <strong>{mod.name}<EcosystemBadge ecosystem={mod.ecosystem} /></strong>
-                  <small>{mod.id} · {mod.version}</small>
+                  <small>{mod.packId ? `${mod.packId} / ` : ''}{mod.id} · {mod.version}</small>
                 </span>
-                <button className="button ghost" onClick={() => selectMod(mod.id)}>{t('compatibility.action.openMod')}</button>
+                <button className="button ghost" onClick={() => selectMod(mod.instanceKey ?? mod.id)}>{t('compatibility.action.openMod')}</button>
               </div>
             ))}
-            {data.dllCandidates.filter((item) => item.manifestState !== 'valid').map((item) => (
+            {data.dllCandidates.filter((item) => item.manifestState !== 'valid' && !data.mods.some((mod) => mod.nativeOnly && mod.instanceKey === item.packageDirectory)).map((item) => (
               <div className="settings-option" key={item.packageDirectory}>
                 <span className="compatibility-row-copy">
                   <strong>{item.name}</strong>
@@ -550,11 +549,11 @@ export function Compatibility({
           </Card>
         </div>
       )}
-      {activeTab === 'dll-manager' && <DllManagerPanel data={data} wikiModuleSettings={wikiModuleSettings} openWikiCategory={openWikiCategory} showWikiHelp={showWikiHelp} />}
-      {activeTab === 'hotkeys' && <Hotkeys data={data} wikiModuleSettings={wikiModuleSettings} openWikiCategory={openWikiCategory} />}
+      {activeTab === 'dll-manager' && <DllManagerPanel data={data} wikiModuleSettings={wikiModuleSettings} openWikiHelpArticle={openWikiHelpArticle} openWikiCategory={openWikiCategory} showWikiHelp={showWikiHelp} />}
+      {activeTab === 'hotkeys' && <Hotkeys data={data} wikiModuleSettings={wikiModuleSettings} openWikiHelpArticle={openWikiHelpArticle} openWikiCategory={openWikiCategory} />}
       {activeTab === 'dependencies' && (
         <div className="settings-module-list compatibility-sections">
-          {showWikiHelp && <WikiHelp articleId="dependencies" moduleSettings={wikiModuleSettings} onOpenCategory={openWikiCategory} />}
+          {showWikiHelp && <WikiHelp articleId="dependencies" moduleSettings={wikiModuleSettings} onOpenCategory={openWikiCategory} onOpenWikiArticle={openWikiHelpArticle} />}
           <section className="settings-module compatibility-section">
             <header>
               <div>
@@ -587,10 +586,10 @@ export function Compatibility({
               {t(showAllDependencies ? 'compatibility.dependencies.noDependencies' : 'compatibility.dependencies.ok')}
             </p>}
             {visibleDependencyMods.map(({ mod, problems, issue }) => (
-              <div className="compatibility-dependency-mod" key={mod.id}>
+              <div className="compatibility-dependency-mod" key={mod.instanceKey ?? mod.id}>
                 <div className="settings-option">
                   <h4>{mod.name}</h4>
-                  <button className="button ghost" onClick={() => selectMod(mod.id)}>
+                  <button className="button ghost" onClick={() => selectMod(mod.instanceKey ?? mod.id)}>
                     {t('compatibility.action.openMod')}
                   </button>
                 </div>
@@ -698,7 +697,7 @@ export function Compatibility({
       )}
       {activeTab === 'engine' && (
         <>
-          {showWikiHelp && <WikiHelp articleId="engine" moduleSettings={wikiModuleSettings} onOpenCategory={openWikiCategory} />}
+          {showWikiHelp && <WikiHelp articleId="engine" moduleSettings={wikiModuleSettings} onOpenCategory={openWikiCategory} onOpenWikiArticle={openWikiHelpArticle} />}
           <section className={`compatibility-summary ${overall}`}>
             <span className={`compatibility-summary-icon ${overall}`}>
               <Icon
@@ -736,7 +735,7 @@ export function Compatibility({
               })}
             </span>
           </section>
-          <div className="settings-module-list compatibility-sections">
+          <div className="settings-module-list compatibility-sections compatibility-engine-sections">
             {renderSection(
               'game',
               t('compatibility.section.game'),
@@ -812,9 +811,10 @@ function normalizedDllNames(names: unknown): string[] {
     : []
 }
 
-function DllManagerPanel({ data, wikiModuleSettings, openWikiCategory, showWikiHelp }: {
+function DllManagerPanel({ data, wikiModuleSettings, openWikiHelpArticle, openWikiCategory, showWikiHelp }: {
   data: Snapshot
   wikiModuleSettings?: WikiModuleSettings
+  openWikiHelpArticle?(articleId: string): void
   openWikiCategory(category: string): void
   showWikiHelp: boolean
 }) {
@@ -877,7 +877,7 @@ function DllManagerPanel({ data, wikiModuleSettings, openWikiCategory, showWikiH
 
   return (
     <div className="settings-module-list compatibility-sections dll-manager">
-      {showWikiHelp && <WikiHelp articleId="dll-manager" moduleSettings={wikiModuleSettings} onOpenCategory={openWikiCategory} />}
+      {showWikiHelp && <WikiHelp articleId="dll-manager" moduleSettings={wikiModuleSettings} onOpenCategory={openWikiCategory} onOpenWikiArticle={openWikiHelpArticle} />}
       <Card title={t('compatibility.dllManager.title')}>
         <p className="hint settings-module-description">{t('compatibility.dllManager.description')}</p>
         <ModuleEnabledRow label={t('settings.modules.field.active')} enabled={enabled} onChange={(value) => {

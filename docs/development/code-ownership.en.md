@@ -22,6 +22,7 @@ modules/                       # Product modules and application entrypoints
   entrypoints/                # Loader application and Windows DLL entrypoints
   modloader/                  # Find, read, check and configure mods
     ui/                       # Modloader window and its views
+  schematics/                 # Local SFBP library, validation, Lua API bridge and library view
   player-name/                # Resolve the Modloader name from the published native runtime cache
   updater/                    # Check, download and install updates
     ui/                       # Its update views
@@ -57,7 +58,7 @@ modules/                       # Product modules and application entrypoints
     profiles/                 # Complete approved profiles for individual game builds
   game-profile-discovery/     # Optional native beta-profile preparation from exact cached images
 kfc-parser/                   # Direct parser Git submodule
-mods/                         # Independent Lua mod packages, including world-editor
+mods/                         # Player install guide copied into the release ZIP
 dev/
   build/                      # Product, runtime, website, and complete dev/release build actions
   parser/                     # Prepare the pinned parser submodule integration
@@ -128,6 +129,8 @@ An EML package may not have **extended.mod.json**. `ensure_eml_extension.rs` cre
 
 Lua declarations and mod execution belong to **modules/mod-runtime/lua/**. EML v1 and ShroudForge v1 keep their versioned contracts. Runtime calls use the standalone **modules/game-runtime/bridge/** crate. The transport module owns its own Lua transport binding. These boundaries keep the same public mod API.
 
+**modules/schematics/** owns SFBP validation, local library file operations, catalog-import metadata, legacy library migration, the library view and the Lua API bridge implementation. The Modloader host supplies UI requests and the updater supplies verified catalog bytes. **modules/mod-runtime/lua/** registers the module-owned bridge in the public ShroudForge API. The World Editor Lua package calls that API and does not access library files itself. The module enabled setting is stored with the other module preferences in **modules/loader-config/**.
+
 The [API reference](https://bonsaibauer.github.io/shroudforge/en/#api) is generated from the current function definitions. EML v1 keeps its established names and behavior. A breaking change to the ShroudForge API requires affected mods to be updated.
 
 Shortcuts use SDL3 scancodes and mouse button numbers in one setting string,
@@ -173,9 +176,11 @@ A file contains the implementation of the action named by that file. Related hel
 | Find installed mods | `modules/modloader/find_installed_mods.rs` |
 | Provide the selected character name to Lua and the Modloader | `modules/game-runtime/native/main-menu/resolve_character_selection.cpp` derives the original selected-entry/name contract from the existing menu builder. `manage_native_main_menu.cpp` observes changes during its existing UI callback and owns copied name bytes. The optional ABI, Rust bridge and `runtime.player.name()` read that cache. The existing runtime status publication carries the same value to `modules/player-name/lib.rs`, which applies the Modloader manual/default-name policy without process access or a reader thread. |
 | Read a mod's information and locale catalogs | `modules/modloader/read_mod_manifest.rs`, `modules/modloader/read_mod_locale_catalogs.rs`, `modules/modloader/resolve_mod_locale.rs` |
+| Manage the local SFBP library, validate files, migrate legacy exports or change its Lua API bridge | `modules/schematics/` |
 | Save mod settings | `modules/modloader/save_mod_settings.rs` |
 | Parse SDL scancode shortcuts, observe keyboard input, or edit the shared shortcut field | `modules/hotkeys/` |
 | Check declared module and mod shortcut conflicts | `modules/modloader/check_hotkey_conflicts.rs` |
+| Check a mod's requirement on the installed ShroudForge release | `modules/modloader/require_shroudforge_release.rs` |
 | Change a mod's enabled state | `modules/modloader/set_mod_enabled.rs` |
 | Create a missing EML compatibility extension | `modules/modloader/ensure_eml_extension.rs` |
 | Check the revision, validate, and write changed mod configuration | `modules/modloader/update_mod_configuration.rs` |
@@ -205,8 +210,12 @@ A file contains the implementation of the action named by that file. Related hel
 | Publish or recover a changed game-file set | `modules/game-files/game_file_transaction.rs` |
 | Apply game-file mods before startup | `modules/entrypoints/loader/asset_preparation/prepare_startup_assets.rs` |
 | Select and run a runtime diagnostics job, export its results, or execute Lua, Python, Rust and mod actions | `modules/runtime-diagnostics/diagnostics-jobs/**/*.job.json` defines all built-in jobs using `catalog/diagnostic-job.schema.json` and the shared parser. The module owns `session/`, `catalog/`, `collectors/` and `execution/`. `execution/write_job_exports.rs` owns `JobExports` under the configured exports folder at `diagnostics/<job-id>/`. Messages use the shared Debug Log. Lua jobs live under `world-editor/`, Python jobs and imports under `game_inspection/`, compiled Rust job actions live alongside their definitions under `game_inspection/`, and tests and fixtures remain under `modules/runtime-diagnostics/tests/`. `modules/mod-runtime/ingame/run_diagnostic_job.rs` hosts the active mod sandbox, Rust actions and canonical mod-action call. |
+| Spawn and destroy props on a background thread for `runtime.world.entity.start_spawn` and `start_destroy` | `modules/mod-runtime/lua/ingame/world/change_entities_in_background.rs` |
 | Measure runtime operations | `modules/runtime-diagnostics/collectors/operation_timings.rs` |
 | Report connection health | `modules/transport/report_network_health.rs` |
+| Split logical network messages larger than one Steam packet into fragments | `modules/transport/split_network_message.rs` |
+| Reassemble logical network message fragments by peer and channel | `modules/transport/reassemble_network_message.rs` |
+| Queue and pace reliable messages for each peer and channel | `modules/transport/pace_network_sends.rs` |
 | Read the joined game's host, the hosted game's players and their permissions from the game's session log | `modules/transport/read_session_peers.rs` |
 
 ### Updater migration timing
@@ -227,11 +236,11 @@ A **profile** is reviewed information for a particular Enshrouded build and targ
 
 `native/code-inventory/resolve_original_call_graph.*` decodes bounded original control flow with Zydis and follows direct calls from registered names. It owns code selection evidence and the shared exact-byte evidence checks used by spawn and voxel writes, not permission to invoke arbitrary functions. `native/impact/submit_building_prop_spawn.*` validates and submits the original building helper with owned command arguments. `native/building/spawn_building_prop.cpp` confirms the exact allocated entity ID and required building components before returning its handle. `native/voxels/write_registered_voxel_grid.*` owns the admitted exact-cell Store writer, aligned chunk preservation, readback, rollback and session fencing. `read_registered_voxel_grid.*` owns the canonical `PinnedRegion` reader used by public reads and writer snapshots/readback. The existing public voxel entrypoint owns bounded retries only for rejection before dispatch.
 
-The Lua World Editor under `mods/world-editor/src/` owns blueprint planning and its session-bound undo journal. `operations.lua` waits for temporary native readiness before placement. `history.lua` restores recorded cells and removes placed props by their handles, independently of the game's bounded undo history. `mod.lua` refreshes readiness and `preview.lua` publishes it through the existing editor-state export.
+The Lua World Editor package is maintained separately in the `shroudforge-mods` repository. Within `world-editor/src/`, `operations.lua` owns blueprint planning and waits for temporary native readiness before placement. `history.lua` restores recorded cells and removes placed props by their handles, independently of the game's bounded undo history. `mod.lua` refreshes readiness and `preview.lua` publishes it through the existing editor-state export.
 
 The dedicated-server coordinators in `operations.lua` and `history.lua` pass the authenticated peer's validated anchor and undo transaction into those same placement and restoration actions. They do not duplicate native feature requirements, grid validation or availability sampling. `p2p.lua` owns framing, transfer integrity, authorization callbacks and result delivery. The editor callback interval is 100 ms. Additional client readiness observations run at most once per two accumulated callback seconds and pause during active work.
 
-The online capture action sends the selection through `p2p.lua`, runs the canonical capture on the server and returns V7 content for client validation and `library.lua::save_capture`. Local and remote captures share unique naming and file writes. `p2p.lua` owns the bounded FIFO request queue, separate peer upload buffers and peer/request receipts. `operations.lua` keeps each peer's latest native undo journal and only activates one journal during a serialized operation. `history.lua` restores and releases only the matching peer's journal. A confirmed journal does not block another paste action. Partial recovery does. These journals remain session-bound and in memory.
+The online capture action sends the selection through `p2p.lua`, runs the canonical capture on the server and returns V8 content for client validation and `library.lua::save_capture`. Local and remote captures share unique naming and file writes. `p2p.lua` validates V8 content before client upload and before server dispatch, then owns the bounded FIFO request queue, separate peer upload buffers and peer/request receipts. `operations.lua` keeps each peer's latest native undo journal and only activates one journal during a serialized operation. `history.lua` restores and releases only the matching peer's journal. A confirmed journal does not block another paste action. Partial recovery does. These journals remain session-bound and in memory.
 
 See [Lua and native runtime](../runtime/native-runtime-and-game-profiles.en.md) for the runtime, interface, and profile workflow.
 
@@ -250,7 +259,7 @@ The release ZIP contains these main program files:
 | **shroudforge/kfc-runtime.dll** | Native runtime used for approved in-game operations. |
 | **shroudforge/version.json** | Release version and list of files managed by system updates. |
 | **shroudforge/config/modloader-config.json** | Loader and module settings, including custom storage locations. |
-| **mods/<id>/** | Mod packages included in the release. |
+| **mods/README.md** | Install guide for mod packages. |
 
 ShroudForge also creates or updates these working files as you use it:
 
@@ -268,7 +277,7 @@ ShroudForge also creates or updates these working files as you use it:
 
 The Settings → Storage locations page can redirect the mods, status, logs, cache, exports, updates, UI-data, and runtime-data folders. Those paths resolve through `modules/loader-config/resolve_installation_paths.rs`; modules should use that resolver instead of constructing paths themselves. The game install root, configuration file, and injected DLL locations stay fixed because the Windows bootstrap needs them before the configurable storage paths can be read. Selecting a folder changes where new files are written; it does not copy existing files. A custom mods folder outside the game directory may not be discovered by EML.
 
-System updates manage the program files and bundled mods. They do not replace **modloader-config.json**, the selected status file, the write lock, or the mod-update check lock. Bundled mod files are installed under the configured mods folder.
+System releases manage the program files and the **mods/README.md** install guide. They do not replace **modloader-config.json**, the selected status file, the write lock, or the mod-update check lock. Separately installed mod packages stay under the configured Mods folder and use the mod-package installation workflow for updates.
 
 ## Build and development actions
 

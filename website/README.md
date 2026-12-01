@@ -34,11 +34,19 @@ Die Website startet standardmäßig mit weißem Seitenhintergrund. Der Schalter 
 
 Die Webvarianten von Hammer und Favicon unter `public/assets/` sind aus `assets/shroudedit-hammer.png` abgeleitet. Der Hammer wird als 256-Pixel-PNG und das Favicon in 16, 32 und 48 Pixeln ausgeliefert. Die lokale variable Inter-Schrift stammt aus [Inter 4.1](https://github.com/rsms/inter/releases/tag/v4.1), ihre Lizenz liegt unter `public/licenses/Inter-OFL.txt`.
 
+## Beispielpaket für die API-Beispiele
+
+`website/examples/survival/` enthält eine eingecheckte Kopie des aktuellen Pakets aus `bonsaibauer/shroudforge-mods`, Ordner `survival`. Der Websiteworkflow checkt nur `bonsaibauer/shroudforge` aus. Deshalb liest der Build die Mod-ID und Setting-Schlüssel aus dieser Kopie, statt einen früheren Modpfad oder ein zweites Repository vorauszusetzen. Der Build gleicht diese Schlüssel mit dem Live-Capture und den Auswahloptionen im API-Playground ab. Wenn sich die Survival-Settings ändern, müssen Kopie, Capture und API-Beispiel gemeinsam aktualisiert werden.
+
 ## Versionierte SDK-Schemas
 
 Die aktuellen Modloader-Schemas liegen unter `modules/modloader/manifest/`. Für jede veröffentlichte Modloader-Version wird eine unveränderliche Kopie unter `schema-snapshots/<VERSION>/` eingecheckt. Der Website-Build veröffentlicht diese Dateien unter `/schemas/<VERSION>/` und setzt im veröffentlichten JSON `$id` auf die jeweilige feste Website-URL. Die eingecheckten Schema-Inhalte bleiben dabei unverändert.
 
 Für die aktuelle Repository-Version prüft der Build, dass der Snapshot mit dem kanonischen Schema übereinstimmt, abgesehen von `$id`. Bei einer neuen Modloader-Version werden die drei aktuellen Schema-Dateien in ein neues Versionsverzeichnis kopiert. Bereits veröffentlichte Versionsverzeichnisse bleiben erhalten. Die Seite `/schemas/` listet alle Snapshots und verlinkt außerdem auf den dokumentierten DInput8-Chain-Standard im Modding-Wiki.
+
+Das `.sfbp`-Format wird unabhängig vom Modloader versioniert. Das aktuelle Format-8-Schema, Beispiel und die Formatspezifikation liegen unter `modules/schematics/schemas/8/` und erscheinen unter `/schemas/sfbp/8/`. Die weiterhin dokumentierte V7-Legacy-Spezifikation und der archivierte Decoder liegen unter `modules/schematics/schemas/7/` und bleiben unter `/schemas/sfbp/v7.txt` und `/schemas/sfbp/v7.lua` verfügbar. Gültige V7-Dateien können lokal zur Umwandlung in Format 8 importiert werden. Katalogdownloads und Multiplayertransfers nehmen V7 nicht an.
+
+Das Modpackformat `.sfpack` liegt mit den anderen Modloader-Schemas unter `modules/modloader/manifest/`. Sein `modpack.json`-Schema gehört zur Modloader-Version 1.8.2 und wird mit Archivvertrag und Beispiel unter `/schemas/1.8.2/` veröffentlicht. `modpack.json` enthält die Pack-ID als ShroudEdit-Slug sowie mitgelieferte, externe und auf ShroudEdit veröffentlichte Mods. ShroudEdit verwendet einen eingecheckten, identischen Schema-Snapshot zur Uploadprüfung und prüft zusätzlich Archivinhalt, Katalogversionen und Abhängigkeiten.
 
 ## Veröffentlichung im bestehenden Releaseablauf
 
