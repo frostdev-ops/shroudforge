@@ -54,6 +54,30 @@ offered `size`) takes the write and its availability instead; SF then never reso
 back, 3 uncertain) and logs every refusal. A host without them, or SF's own `winmm.dll` bootstrap, keeps upstream's
 writer. Test: `kfc-runtime-test-engine-hooks` (section "voxel writer").
 
+## Profile selection without a loop (Kiln 0.2.0-dev.32.8, sf-guard)
+
+Upstream's `KfcRuntimeTick` runs `ResourceRuntime::Initialize` every two seconds while no resource profile is loaded
+(1.7.8, so the read-only live layout proof of an automatic beta profile can finish once engine registries exist). Each
+run read the catalog and ran game-profile discovery in full (exe read and SHA-256, baseline lookup, diagnostics report)
+under the resource lock. On a game build with no profile nothing can change, and the loop ran for the whole session:
+Kiln 0.2.0-dev.32.6 hung every client of game build 27063612 at start. The start also ran discovery twice for one exe
+(execution profile, then resource profile).
+
+- `profiles/installed_profiles_memo.h`: `ReadInstalledProfiles` keeps its last read for the same process, target and
+  complete image identity while the catalog is unchanged (loader configuration plus every profile file a read parses,
+  by path, size and last-write time; `beta_` files and `mod-profiles` do not count). Discovery runs once per start.
+  `fresh_discovery` (new parameter, default false) reads again regardless.
+- `loaded-resources/resource_profile_retry.h` and `ResourceRuntime::Tick` (replaces the timer in `KfcRuntimeTick`): a
+  failed selection is `final` for the session unless discovery says `unresolved` + `image-equivalence-not-established`
+  (`live-proof`). A final result looks at the catalog's identity every 2 s and selects again when it changed, at most 3
+  times per session. The live proof is retried with a fresh discovery after 2, 4, 8 ... 60 s, at most 10 times, then
+  `exhausted`. An unloaded resource runtime's `Status()` adds `reason`, `final` and `retry`.
+
+Kiln itself also stops loading any ShroudForge runtime on a game exe without an exact profile (Kiln's
+`native/plugins/shroudforge/src/profile_gate.h`), so an installed upstream runtime never reaches the loop either.
+Test: `kiln/native/tests/test-profile-retry.sh` (host compiler, ASan/UBSan) or the clang-cl target
+`kfc-runtime-test-profile-retry`. Evidence: `docs/evidence/runtime/2026-12-01-sf-guard-profile-retry.en.md`.
+
 ## Keyboard shortcuts through the host (dev.24)
 
 `shroudforge.input.is_keybind_down` and `was_keybind_pressed` take key state from a hidden child process,
