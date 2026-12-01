@@ -27,6 +27,12 @@ fn mods(packages: &[(&str, serde_json::Value)]) -> (Folder, PathBuf) {
     (Folder(root), utf8)
 }
 
+/// The folder `ModRegistry::load` read packages relative to before upstream 1.8.2 made it an argument: the mods
+/// folder's parent.
+fn game(dir: &PathBuf) -> &crate::path_types::Path {
+    dir.parent().unwrap_or(dir)
+}
+
 fn uuid_like() -> String {
     format!(
         "{}-{}",
@@ -53,7 +59,7 @@ fn eml_optional_metadata_may_be_null() {
     assert_eq!(manifest.license, None);
     assert_eq!(manifest.icon, None);
     assert_eq!(manifest.dependencies[0].optional, None);
-    let registry = ModRegistry::load(&dir).unwrap_or_else(|report| {
+    let registry = ModRegistry::load(&dir, game(&dir)).unwrap_or_else(|report| {
         panic!("{:?}", report.mods.iter().map(|m| m.error.to_string()).collect::<Vec<_>>())
     });
     assert!(registry.mods.contains_key("null-metadata"));
@@ -66,7 +72,7 @@ fn schema_errors_name_the_field() {
     let mut bad_dependency = eml_manifest_with_nulls("bad-dependency");
     bad_dependency["dependencies"][0]["optional"] = json!("yes");
     let (_temp, dir) = mods(&[("bad-name", bad_name), ("bad-dependency", bad_dependency)]);
-    let report = match ModRegistry::load(&dir) {
+    let report = match ModRegistry::load(&dir, game(&dir)) {
         Ok(_) => panic!("both packages are refused"),
         Err(report) => report,
     };
