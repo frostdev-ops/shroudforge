@@ -1,4 +1,5 @@
 #include "profiles/read_installed_profiles.h"
+#include "profiles/installed_profiles_memo.h"
 #include "game-profile-discovery/discover_game_profile.h"
 #include "game-profile-discovery/profile_discovery_log.h"
 #include <algorithm>
@@ -50,11 +51,10 @@ nlohmann::json discovery_status(nlohmann::json diagnostics) {
     }
     return diagnostics;
 }
-}
 
-InstalledProfiles ReadInstalledProfiles(const std::filesystem::path& process_path,
-                                       const std::string& target, const nlohmann::json& image,
-                                       const char* caller) {
+InstalledProfiles scan_installed_profiles(const std::filesystem::path& process_path,
+                                          const std::string& target, const nlohmann::json& image,
+                                          const char* caller) {
     InstalledProfiles result;
     const auto game_root = process_path.parent_path();
     GameProfileDiscovery::Log(game_root, 'I', "Installed profile catalog scan started. caller=" +
@@ -244,6 +244,28 @@ InstalledProfiles ReadInstalledProfiles(const std::filesystem::path& process_pat
     } else {
         GameProfileDiscovery::Log(game_root, 'I', "Game-profile discovery is disabled by loader configuration. config=" +
             path_utf8(config_path));
+    }
+    return result;
+}
+}
+
+InstalledProfiles ReadInstalledProfiles(const std::filesystem::path& process_path,
+                                       const std::string& target, const nlohmann::json& image,
+                                       const char* caller, bool fresh_discovery) {
+    // Without a complete image identity no discovery runs, and nothing is kept.
+    if (!image.is_object() || !image.contains("sha256") || !image.contains("kfcFormat"))
+        return scan_installed_profiles(process_path, target, image, caller);
+    static InstalledProfilesMemo memo;
+    bool reused{};
+    auto result = memo.Read(path_utf8(process_path) + '\n' + target + '\n' +
+            image.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace),
+        LoaderConfigPath(process_path), fresh_discovery,
+        [&] { return scan_installed_profiles(process_path, target, image, caller); }, &reused);
+    if (reused) {
+        GameProfileDiscovery::Log(process_path.parent_path(), 'D',
+            "Installed profile catalog reused for the same image; the catalog is unchanged, so discovery does not run again. caller=" +
+            std::string(caller ? caller : "<unknown>") + " discoveryState=" + result.discovery.value("state", std::string("<none>")) +
+            " reason=" + result.discovery.value("reason", std::string("<none>")));
     }
     return result;
 }
