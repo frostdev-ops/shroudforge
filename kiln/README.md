@@ -10,7 +10,7 @@ C functions. With a setting, it drives the player's installed ShroudForge instea
 
 | Path | What |
 |---|---|
-| `kiln/build.sh [OUT]` | builds the SF web UI (vite), `shroudforge-runtime.dll` (`cargo xwin`, crate `shroudforge-modloader`), and `kfc-runtime.dll` (CMake with clang-cl); stages `OUT/shroudforge/` with the profiles, the bundled mods, `version.json`, licences, `NOTICE.txt` and `SOURCE.txt` |
+| `kiln/build.sh [OUT]` | builds the SF web UI (vite), `shroudforge-runtime.dll` (`cargo xwin`, crate `shroudforge-modloader`), and `kfc-runtime.dll` (CMake with clang-cl); stages `OUT/shroudforge/` with the profiles, the bundled mods (none since upstream 1.8.2), `version.json`, licences, `NOTICE.txt` and `SOURCE.txt` |
 | `kiln/native/CMakeLists.txt` | wraps upstream's `modules/game-runtime/native` for the cross build |
 | `kiln/cmake/clang-cl-xwin.cmake` | the toolchain file (a copy of Kiln's) |
 | `kiln/sync-upstream.sh` | merges an upstream release branch, rebuilds, tests |

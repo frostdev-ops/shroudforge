@@ -5,7 +5,7 @@
 #   shroudforge-runtime.dll   SF's runtime (crate shroudforge-modloader, cdylib; links kfc-parser: GPL-3)
 #   kfc-runtime.dll           SF's native runtime (C++, MIT)
 #   profiles/enshrouded/{client,server}/*.json   game-build profiles (data)
-#   mods/<id>/                SF's bundled mods (as in SF's release ZIP)
+#   mods/<id>/                SF's bundled mods, only when the fork holds any (upstream 1.8.2 bundles none, f4998b07)
 #   version.json              {"version": <kiln/UPSTREAM-VERSION>, "build": "kiln.<commit>"}
 #   LICENSES/, NOTICE.txt, SOURCE.txt   GPL-3 + MIT notices, the exact source commit
 # Needs: cargo-xwin, clang-cl/lld-link/llvm-rc, cmake, ninja, node/npm (SF's in-game Modloader page is built with vite
@@ -39,6 +39,10 @@ export SOURCE_DATE_EPOCH=${SOURCE_DATE_EPOCH:-$epoch}
 for required in kfc-parser/Cargo.toml modules/game-runtime/native/json/LICENSE.MIT modules/hotkeys/SDL/LICENSE.txt; do
   [[ -f $required ]] || { echo "missing pinned submodule content: $required" >&2; exit 1; }
 done
+# Kiln's build compiles no Sentry DSN into the runtime (upstream 1.8.2 reads SHROUDFORGE_SENTRY_DSN at compile time,
+# modules/logging/sentry_telemetry.rs): without one ShroudForge's diagnostics client never starts, whatever the
+# player's consent setting says.
+unset SHROUDFORGE_SENTRY_DSN
 # Build from the current sources every time; a cached HTML file can belong to a different commit.
 flags=${CARGO_ENCODED_RUSTFLAGS:-}
 export CARGO_ENCODED_RUSTFLAGS=${flags:+$flags$'\x1f'}-Ctarget-feature=+crt-static
@@ -78,10 +82,9 @@ cp "$dll" "$stage/shroudforge-runtime.dll"
 cp "$nb/bin/kfc-runtime.dll" "$stage/kfc-runtime.dll"
 cp -r modules/game-runtime/profiles "$stage/profiles"
 rm -f "$stage/profiles/README.md"
-if [[ -d mods ]]; then
-  mkdir -p "$stage/mods"
-  for m in mods/*/; do if [[ -f $m/mod.json ]]; then cp -r "$m" "$stage/mods/"; fi; done
-fi
+for m in mods/*/; do
+  if [[ -f $m/mod.json ]]; then mkdir -p "$stage/mods"; cp -r "$m" "$stage/mods/"; fi
+done
 cp LICENSE "$stage/LICENSES/ShroudForge-MIT.txt"
 cp kfc-parser/LICENSE "$stage/LICENSES/kfc-parser-GPL-3.0.txt"
 cp modules/game-runtime/native/json/LICENSE.MIT "$stage/LICENSES/nlohmann-json-MIT.txt"
