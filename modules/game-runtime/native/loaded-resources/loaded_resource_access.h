@@ -7,6 +7,9 @@
 
 namespace ResourceRuntime {
 bool Initialize();
+// Kiln fork (sf-guard): the update loop's turn while no profile is loaded. Selects again only when the result can
+// change: the catalog changed, or a bounded live layout proof retry is due (resource_profile_retry.h).
+void Tick();
 void Shutdown();
 bool ProfileLoaded();
 bool Ready();

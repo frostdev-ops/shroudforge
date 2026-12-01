@@ -39,12 +39,8 @@ KFC_RUNTIME_API void __cdecl KfcRuntimeTick() {
     NativeMainMenu::Tick();
     try { EcsRuntime::Tick(); } catch (...) { EcsRuntime::Shutdown(); }
     WorldRuntime::RegisteredVoxelGrid::PrepareWriter();
-    static ULONGLONG next_resource_profile_retry{};
-    const auto now = GetTickCount64();
-    if (!ResourceRuntime::ProfileLoaded() && now >= next_resource_profile_retry) {
-        next_resource_profile_retry = now + 2000;
-        try { ResourceRuntime::Initialize(); } catch (...) {}
-    }
+    // Kiln fork (sf-guard): no longer a full selection every two seconds while no profile is loaded.
+    try { ResourceRuntime::Tick(); } catch (...) {}
 }
 
 KFC_RUNTIME_API void __cdecl KfcRuntimeShutdown() {

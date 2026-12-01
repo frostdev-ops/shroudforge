@@ -1,5 +1,7 @@
 #include "loaded-resources/loaded_resource_state.h"
+#include "loaded-resources/resource_profile_retry.h"
 #include "loaded-resources/select_resource_profile.h"
+#include "profiles/installed_profiles_memo.h"
 #include "profiles/read_installed_profiles.h"
 
 using namespace ResourceImplementation;
@@ -27,6 +29,12 @@ void clear_owned_attribute_model(){
     owns_attribute_model = false;
 }
 
+// Kiln fork (sf-guard): when the update loop selects again (resource_profile_retry.h). Protected by retry_mutex,
+// which is taken after state_mutex or alone, never before it.
+std::mutex retry_mutex;
+ProfileRetryPolicy retry_policy;
+std::filesystem::path retry_config_file, retry_catalog_directory;
+
 void publish_attribute_model(const json& exact_profile){
     const auto model = exact_profile.value("attributeCalculationModel", std::string{});
     const auto& provenance = exact_profile.at("provenance");
@@ -39,9 +47,42 @@ void publish_attribute_model(const json& exact_profile){
 
 }
 
-namespace ResourceRuntime {
-bool Initialize() {
+namespace {
+// What one selection saw, for the retry policy: the discovery result and the catalog it read.
+struct SelectionSeen {
+    std::string discovery_state, discovery_reason;
+    std::filesystem::path config_file, catalog_directory;
+};
+
+bool select_profile_locked(bool fresh_discovery, SelectionSeen& seen);
+
+bool select_profile(bool fresh_discovery) {
     std::scoped_lock lock(state_mutex);
+    SelectionSeen seen;
+    const auto record = [&seen](bool loaded) {
+        std::scoped_lock retry_lock(retry_mutex);
+        if (loaded) {
+            retry_policy.Loaded();
+            return;
+        }
+        retry_config_file = seen.config_file;
+        retry_catalog_directory = seen.catalog_directory;
+        retry_policy.Failed(ClassifyFailedSelection(seen.discovery_state, seen.discovery_reason),
+            KfcRuntimeCompatibility::ProfileCatalogFingerprint(retry_config_file, retry_catalog_directory),
+            GetTickCount64());
+    };
+    bool loaded{};
+    try {
+        loaded = select_profile_locked(fresh_discovery, seen);
+    } catch (...) {
+        record(false);  // final: an exception is not retried on every tick either
+        throw;
+    }
+    record(loaded);
+    return loaded;
+}
+
+bool select_profile_locked(bool fresh_discovery, SelectionSeen& seen) {
     clear_owned_attribute_model();
     EngineContext::Shutdown();
     profile_loaded = false;
@@ -55,10 +96,18 @@ bool Initialize() {
         wchar_t process_path[32768]{};
         if (!GetModuleFileNameW(nullptr, process_path, 32768))
             throw std::runtime_error("process-image-path-unavailable");
+        seen.config_file = KfcRuntimeCompatibility::LoaderConfigPath(process_path);
         const auto installed = KfcRuntimeCompatibility::ReadInstalledProfiles(process_path, image_target,
             {{"sha256", image_sha256}, {"timestamp", image_timestamp}, {"size", image_size},
              {"kfcFormat", KfcRuntimeCompatibility::EnshroudedClient::kfc_format}},
-            "resource-profile-selection");
+            "resource-profile-selection", fresh_discovery);
+        seen.catalog_directory = installed.directory;
+        if (installed.discovery.is_object()) {
+            const auto state = installed.discovery.find("state");
+            const auto reason = installed.discovery.find("reason");
+            if (state != installed.discovery.end() && state->is_string()) seen.discovery_state = state->get<std::string>();
+            if (reason != installed.discovery.end() && reason->is_string()) seen.discovery_reason = reason->get<std::string>();
+        }
         const json image{{"target", image_target}, {"sha256", image_sha256},
             {"timestamp", image_timestamp}, {"size", image_size}};
         auto selection = select_resource_profile(image,
@@ -89,6 +138,22 @@ bool Initialize() {
     profile_status = active_layout.profile_id + ":exact-image-resource-service";
     return true;
 }
+}
+
+namespace ResourceRuntime {
+bool Initialize() { return select_profile(false); }
+
+void Tick() {
+    if (ProfileLoaded()) return;
+    RetryDecision decision;
+    {
+        std::scoped_lock retry_lock(retry_mutex);
+        decision = retry_policy.Due(GetTickCount64(), [] {
+            return KfcRuntimeCompatibility::ProfileCatalogFingerprint(retry_config_file, retry_catalog_directory);
+        });
+    }
+    if (decision != RetryDecision::wait) select_profile(decision == RetryDecision::select_live_proof);
+}
 
 void Shutdown() {
     std::scoped_lock lock(state_mutex);
@@ -99,6 +164,8 @@ void Shutdown() {
     scalar_write_fault = nullptr;
     profile_status = "shutdown";
     profile_selection = json::object();
+    std::scoped_lock retry_lock(retry_mutex);
+    retry_policy = {};
 }
 
 bool ProfileLoaded() {
@@ -139,9 +206,17 @@ std::string Status() {
         detail = profile_status;
         selection = profile_selection;
         write_fault = scalar_write_fault;
-        if (!profile_loaded) return json({{"available", false}, {"profile", detail},
-            {"mode", "resource-service"}, {"profileSelection", std::move(selection)},
-            {"resourceWritesConfigured", false}, {"resourceWrites", false}}).dump();
+        if (!profile_loaded) {
+            // Kiln fork (sf-guard): whether this result is final for the session (resource_profile_retry.h).
+            std::scoped_lock retry_lock(retry_mutex);
+            const auto retry = retry_policy.State();
+            return json({{"available", false}, {"profile", detail}, {"reason", detail},
+                {"final", retry == ProfileRetry::final || retry == ProfileRetry::exhausted},
+                {"retry", {{"state", ProfileRetryName(retry)}, {"liveProofAttempts", retry_policy.LiveAttempts()},
+                    {"catalogSelections", retry_policy.CatalogSelections()}}},
+                {"mode", "resource-service"}, {"profileSelection", std::move(selection)},
+                {"resourceWritesConfigured", false}, {"resourceWrites", false}}).dump();
+        }
         layout = active_layout;
     }
     View view{};
