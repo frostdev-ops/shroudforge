@@ -78,6 +78,21 @@ Kiln itself also stops loading any ShroudForge runtime on a game exe without an 
 Test: `kiln/native/tests/test-profile-retry.sh` (host compiler, ASan/UBSan) or the clang-cl target
 `kfc-runtime-test-profile-retry`. Evidence: `docs/evidence/runtime/2026-12-01-sf-guard-profile-retry.en.md`.
 
+## No startup mod, no write to the game files (Kiln 0.2.0-dev.32.8, hang-326)
+
+`run_startup` runs the pass when no startup mod is on but an earlier pass is on record. That is how the clean copy goes
+back after the last startup mod is switched off. The pass then committed "0 changed resources" over the game files, and
+the writer (`KFCWriter::finalize`) still published the archive again: one more resource chunk, empty and padded to
+4096 bytes, and the container list padded to a power of two with 0-byte `.dat` files. On the owner's first start after
+the 2026-12-01 update (client 27063612, 56 containers) that meant 64 containers and `_056`..`_063.dat`, so the files
+were no longer Steam's even though no mod had changed anything.
+
+`apply_asset_mods.rs` now skips the run when the environment has no startup package (`requires_pregame`). It still
+restores or takes the clean copy, and records the pass as before (`applied`, `mods: []`, the prepared stamp, the change
+journal), so the game files are the clean copy byte for byte. One `startup-assets` line says so. Tests:
+`cargo test -p shroudforge-modloader --lib kiln_baseline_tests` (`no_startup_mod_after_a_game_update_leaves_steams_files_as_they_are`,
+`switching_the_last_startup_mod_off_puts_the_clean_copy_back_byte_for_byte`; both red before).
+
 ## Keyboard shortcuts through the host (dev.24)
 
 `shroudforge.input.is_keybind_down` and `was_keybind_pressed` take key state from a hidden child process,
