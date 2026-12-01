@@ -29,9 +29,9 @@ void clear_owned_attribute_model(){
     owns_attribute_model = false;
 }
 
-// Kiln fork (sf-guard): when the update loop selects again (resource_profile_retry.h). Protected by retry_mutex,
-// which is taken after state_mutex or alone, never before it.
-std::mutex retry_mutex;
+// Serialize selections and shutdown, not resource readers. Catalog I/O, discovery and parsing never hold state_mutex.
+// Retry policy publication is protected by state_mutex; its paths are private to selection_mutex.
+std::mutex selection_mutex;
 ProfileRetryPolicy retry_policy;
 std::filesystem::path retry_config_file, retry_catalog_directory;
 
@@ -52,28 +52,46 @@ namespace {
 struct SelectionSeen {
     std::string discovery_state, discovery_reason;
     std::filesystem::path config_file, catalog_directory;
+    Layout layout;
+    json profile, diagnostics = json::object();
+    std::string status = "no-exact-resource-read-profile";
 };
 
-bool select_profile_locked(bool fresh_discovery, SelectionSeen& seen);
+bool select_profile_data(bool fresh_discovery, SelectionSeen& seen);
 
+// Caller holds selection_mutex. Only reset/publication holds the resource-state lock.
 bool select_profile(bool fresh_discovery) {
-    std::scoped_lock lock(state_mutex);
+    {
+        std::scoped_lock lock(state_mutex);
+        clear_owned_attribute_model();
+        EngineContext::Shutdown();
+        profile_loaded = false;
+        active_layout = {};
+        scalar_write_fault = nullptr;
+        profile_status = "no-exact-resource-read-profile";
+        profile_selection = json::object();
+    }
     SelectionSeen seen;
     const auto record = [&seen](bool loaded) {
-        std::scoped_lock retry_lock(retry_mutex);
+        const auto fingerprint = loaded ? std::string{} :
+            KfcRuntimeCompatibility::ProfileCatalogFingerprint(seen.config_file, seen.catalog_directory);
+        std::scoped_lock lock(state_mutex);
+        profile_status = std::move(seen.status);
+        profile_selection = std::move(seen.diagnostics);
         if (loaded) {
+            publish_attribute_model(seen.profile);
+            active_layout = std::move(seen.layout);
+            profile_loaded = true;
             retry_policy.Loaded();
             return;
         }
         retry_config_file = seen.config_file;
         retry_catalog_directory = seen.catalog_directory;
-        retry_policy.Failed(ClassifyFailedSelection(seen.discovery_state, seen.discovery_reason),
-            KfcRuntimeCompatibility::ProfileCatalogFingerprint(retry_config_file, retry_catalog_directory),
-            GetTickCount64());
+        retry_policy.Failed(ClassifyFailedSelection(seen.discovery_state, seen.discovery_reason), fingerprint, GetTickCount64());
     };
     bool loaded{};
     try {
-        loaded = select_profile_locked(fresh_discovery, seen);
+        loaded = select_profile_data(fresh_discovery, seen);
     } catch (...) {
         record(false);  // final: an exception is not retried on every tick either
         throw;
@@ -82,16 +100,8 @@ bool select_profile(bool fresh_discovery) {
     return loaded;
 }
 
-bool select_profile_locked(bool fresh_discovery, SelectionSeen& seen) {
-    clear_owned_attribute_model();
-    EngineContext::Shutdown();
-    profile_loaded = false;
-    active_layout = {};
-    scalar_write_fault = nullptr;
-    profile_status = "no-exact-resource-read-profile";
-    profile_selection = {{"kfcFormat", KfcRuntimeCompatibility::EnshroudedClient::kfc_format}};
-    Layout selected{};
-    json selected_profile;
+bool select_profile_data(bool fresh_discovery, SelectionSeen& seen) {
+    seen.diagnostics = {{"kfcFormat", KfcRuntimeCompatibility::EnshroudedClient::kfc_format}};
     try {
         wchar_t process_path[32768]{};
         if (!GetModuleFileNameW(nullptr, process_path, 32768))
@@ -112,50 +122,60 @@ bool select_profile_locked(bool fresh_discovery, SelectionSeen& seen) {
             {"timestamp", image_timestamp}, {"size", image_size}};
         auto selection = select_resource_profile(image,
             KfcRuntimeCompatibility::EnshroudedClient::kfc_format, installed.profiles);
-        profile_selection = std::move(selection.diagnostics);
+        seen.diagnostics = std::move(selection.diagnostics);
         const auto directory = installed.directory.u8string();
-        profile_selection["directory"] = std::string(directory.begin(), directory.end());
-        profile_selection["discovery"] = installed.discovery;
-        if (!installed.errors.empty()) profile_selection["catalogErrors"] = installed.errors;
+        seen.diagnostics["directory"] = std::string(directory.begin(), directory.end());
+        seen.diagnostics["discovery"] = installed.discovery;
+        if (!installed.errors.empty()) seen.diagnostics["catalogErrors"] = installed.errors;
         if (!selection.error.empty()) {
-            profile_status = selection.error;
+            seen.status = selection.error;
             return false;
         }
-        selected_profile = std::move(selection.profile);
-        selected = parse_layout(selected_profile);
+        seen.profile = std::move(selection.profile);
+        seen.layout = parse_layout(seen.profile);
     } catch (const std::exception& error) {
-        profile_status = std::string("resource-profile-error:") + error.what();
+        seen.status = std::string("resource-profile-error:") + error.what();
         return false;
     }
     std::string owner_error;
-    if (!EngineContext::Configure(selected_profile, owner_error)) {
-        profile_status = "engine-owner-profile-error:" + owner_error;
+    if (!EngineContext::Configure(seen.profile, owner_error)) {
+        seen.status = "engine-owner-profile-error:" + owner_error;
         return false;
     }
-    publish_attribute_model(selected_profile);
-    active_layout = std::move(selected);
-    profile_loaded = true;
-    profile_status = active_layout.profile_id + ":exact-image-resource-service";
+    seen.status = seen.layout.profile_id + ":exact-image-resource-service";
     return true;
 }
 }
 
 namespace ResourceRuntime {
-bool Initialize() { return select_profile(false); }
+bool Initialize() {
+    std::scoped_lock selection_lock(selection_mutex);
+    return select_profile(false);
+}
 
 void Tick() {
     if (ProfileLoaded()) return;
+    // A concurrent selection/shutdown owns the attempt. Never queue another selection behind it on the tick thread.
+    std::unique_lock selection_lock(selection_mutex, std::try_to_lock);
+    if (!selection_lock || ProfileLoaded()) return;
+    const auto now = GetTickCount64();
+    bool check_catalog;
+    {
+        std::scoped_lock lock(state_mutex);
+        check_catalog = retry_policy.NeedsCatalogCheck(now);
+    }
+    const auto fingerprint = check_catalog ?
+        KfcRuntimeCompatibility::ProfileCatalogFingerprint(retry_config_file, retry_catalog_directory) : std::string{};
     RetryDecision decision;
     {
-        std::scoped_lock retry_lock(retry_mutex);
-        decision = retry_policy.Due(GetTickCount64(), [] {
-            return KfcRuntimeCompatibility::ProfileCatalogFingerprint(retry_config_file, retry_catalog_directory);
-        });
+        std::scoped_lock lock(state_mutex);
+        decision = retry_policy.Due(now, [&] { return fingerprint; });
     }
     if (decision != RetryDecision::wait) select_profile(decision == RetryDecision::select_live_proof);
 }
 
 void Shutdown() {
+    std::scoped_lock selection_lock(selection_mutex);
     std::scoped_lock lock(state_mutex);
     clear_owned_attribute_model();
     EngineContext::Shutdown();
@@ -164,7 +184,6 @@ void Shutdown() {
     scalar_write_fault = nullptr;
     profile_status = "shutdown";
     profile_selection = json::object();
-    std::scoped_lock retry_lock(retry_mutex);
     retry_policy = {};
 }
 
@@ -208,7 +227,6 @@ std::string Status() {
         write_fault = scalar_write_fault;
         if (!profile_loaded) {
             // Kiln fork (sf-guard): whether this result is final for the session (resource_profile_retry.h).
-            std::scoped_lock retry_lock(retry_mutex);
             const auto retry = retry_policy.State();
             return json({{"available", false}, {"profile", detail}, {"reason", detail},
                 {"final", retry == ProfileRetry::final || retry == ProfileRetry::exhausted},

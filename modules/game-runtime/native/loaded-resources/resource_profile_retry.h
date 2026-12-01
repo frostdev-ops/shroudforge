@@ -90,6 +90,12 @@ public:
         return RetryDecision::select;
     }
 
+    // Lets the caller stat the catalog without holding a resource/status lock. Selectors are serialized separately.
+    bool NeedsCatalogCheck(std::uint64_t now_ms) const {
+        return now_ms >= next_ms_ && (state_ == ProfileRetry::final || state_ == ProfileRetry::exhausted) &&
+            catalog_selections_ < maximum_catalog_selections;
+    }
+
     ProfileRetry State() const { return state_; }
     unsigned LiveAttempts() const { return live_attempts_; }
     unsigned CatalogSelections() const { return catalog_selections_; }
