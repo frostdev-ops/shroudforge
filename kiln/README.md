@@ -60,7 +60,8 @@ Upstream's `KfcRuntimeTick` runs `ResourceRuntime::Initialize` every two seconds
 (1.7.8, so the read-only live layout proof of an automatic beta profile can finish once engine registries exist). Each
 run read the catalog and ran game-profile discovery in full (exe read and SHA-256, baseline lookup, diagnostics report)
 under the resource lock. On a game build with no profile nothing can change, and the loop ran for the whole session:
-Kiln 0.2.0-dev.32.6 hung every client of game build 27063612 at start. The start also ran discovery twice for one exe
+on Kiln 0.2.0-dev.32.6 with client 27063612 about 170 ms of discovery every 2 s (a start freeze seen that day was the
+game's own swapchain under XWayland, not this loop). The start also ran discovery twice for one exe
 (execution profile, then resource profile).
 
 - `profiles/installed_profiles_memo.h`: `ReadInstalledProfiles` keeps its last read for the same process, target and
