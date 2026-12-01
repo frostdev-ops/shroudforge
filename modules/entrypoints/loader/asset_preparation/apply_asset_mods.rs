@@ -128,7 +128,18 @@ pub(super) fn run_inner(
             shroudforge_api::record_working_baseline(game_directory, file_name)
                 .map_err(LoaderError::Pregame)?;
         }
-        if phase == "startup" {
+        // Kiln layer (hang-326): no startup package, no write. The game files are the clean copy now (put back above,
+        // or just taken from them). With nothing to change, the writer would still publish the archive again: an empty
+        // resource chunk (4096 more bytes) and the container list padded to a power of two (56 -> 64 on client
+        // 27063612, with 0-byte .dat files), so the files were no longer Steam's.
+        let writes = environment
+            .plan(server, shroudforge_api::API_VERSION)
+            .into_iter()
+            .any(|item| item.info().requires_pregame());
+        if !writes {
+            let _ = shroudforge_logging::append(game_directory, 'I', "startup-assets",
+                "ShroudForge: no startup mod is on: nothing was written to the game files (they are the clean copy)");
+        } else if phase == "startup" {
             shroudforge_api::run_with_local_schema(
                 environment,
                 shroudforge_api::RunArgs {

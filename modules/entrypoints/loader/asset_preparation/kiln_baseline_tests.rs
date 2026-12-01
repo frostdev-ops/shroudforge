@@ -460,3 +460,70 @@ fn a_clean_copy_steam_does_not_vouch_for_is_used_as_before_with_a_warning() {
     assert!(log.contains("If a mod you removed still acts in the game, verify the game files in Steam (Properties > \
         Installed Files > Verify integrity), then start again"), "{log}");
 }
+
+/// The game's container files (`enshrouded_NNN.dat`) in the game folder.
+fn containers(game: &Game) -> Vec<String> {
+    let mut names: Vec<String> = fs::read_dir(&game.0)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|name| name.starts_with("enshrouded_") && name.ends_with(".dat"))
+        .collect();
+    names.sort();
+    names
+}
+
+fn remove_package(game: &Game, id: &str) {
+    fs::remove_dir_all(shroudforge_loader_config::paths::mods_dir(&game.0).join(id)).unwrap();
+}
+
+/// hang-326 (owner, 2026-12-01 13:50): the first hosted start after a game update, no startup mod on and an earlier
+/// pass on record (applied, mods []). The pass took a new clean copy of Steam's files and then committed "0 changed
+/// resources" over them: the writer still published the archive, with an empty resource chunk (4096 more bytes in
+/// enshrouded.kfc_resources) and its container list padded to a power of two (56 -> 64, eight 0-byte .dat files).
+/// With no startup mod nothing is written to the game's files: they stay Steam's, byte for byte.
+#[test]
+fn no_startup_mod_after_a_game_update_leaves_steams_files_as_they_are() {
+    let game = Game::new("no-mod-update");
+    game.package("alpha", "return {}", &[]);
+    run_startup(&game.0).unwrap();
+    remove_package(&game, "alpha");
+    let update = game.0.join("steam-update");
+    archive(&update, b"content of the updated game");
+    install(&update, &game.0);
+    let (header, resources, dats) = (read(&game, "enshrouded.kfc"), read(&game, "enshrouded.kfc_resources"), containers(&game));
+
+    run_startup(&game.0).unwrap();
+    let record = game.record();
+    assert_eq!(record["status"], "applied", "{record}");
+    assert_eq!(record["mods"], serde_json::json!([]), "{record}");
+    assert!(read(&game, "enshrouded.kfc") == header, "Steam's header is untouched");
+    assert!(read(&game, "enshrouded.kfc_resources") == resources, "Steam's resource file is untouched");
+    assert_eq!(containers(&game), dats, "no container file was added");
+    assert!(read(&game, "enshrouded.kfc.bak") == header && read(&game, "enshrouded.kfc_resources.bak") == resources,
+        "the new clean copy is Steam's pair");
+    assert_eq!(outdated_generations(&game).len(), 1, "the old pair is kept aside");
+    // the next start has nothing to do and leaves the files as they are
+    run_startup(&game.0).unwrap();
+    assert!(read(&game, "enshrouded.kfc") == header && read(&game, "enshrouded.kfc_resources") == resources);
+}
+
+/// The last startup mod switched off after a pass applied it: the clean copy goes back, byte for byte, and nothing is
+/// written over it (the writer used to publish the restored archive again, with an empty resource chunk).
+#[test]
+fn switching_the_last_startup_mod_off_puts_the_clean_copy_back_byte_for_byte() {
+    let game = Game::new("last-mod-off");
+    let vanilla = (read(&game, "enshrouded.kfc"), read(&game, "enshrouded.kfc_resources"));
+    game.package("alpha", "return {}", &[]);
+    run_startup(&game.0).unwrap();
+    assert_eq!(game.record()["status"], "applied", "{}", game.record());
+    remove_package(&game, "alpha");
+
+    run_startup(&game.0).unwrap();
+    let record = game.record();
+    assert_eq!(record["status"], "applied", "{record}");
+    assert_eq!(record["mods"], serde_json::json!([]), "{record}");
+    assert!(read(&game, "enshrouded.kfc") == vanilla.0, "the clean header is back");
+    assert!(read(&game, "enshrouded.kfc_resources") == vanilla.1, "the clean resource file is back, byte for byte");
+    assert!(read(&game, "enshrouded.kfc.bak") == vanilla.0 && read(&game, "enshrouded.kfc_resources.bak") == vanilla.1,
+        "the clean copy stays");
+}
