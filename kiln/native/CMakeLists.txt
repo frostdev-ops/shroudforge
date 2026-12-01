@@ -37,6 +37,11 @@ target_compile_definitions(kfc-runtime-test-engine-hooks PRIVATE KFC_RUNTIME_BUI
 set_property(TARGET kfc-runtime-test-engine-hooks PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 set_target_properties(kfc-runtime-test-engine-hooks PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 
+# Upstream's native mutation contract test compiles the voxel writer, which asks the host voxel writer first (Kiln fork,
+# 0.2.0-dev.31.18), without the engine-hook installer: give it the installer's answers without a host.
+#   cmake --build <dir> --target kfc-runtime-test-native-mutation-contract
+target_sources(kfc-runtime-test-native-mutation-contract PRIVATE tests/no_host_voxel_writer.cpp)
+
 # Host key feed of shroudforge-runtime.dll (../abi/input_host.h): loads a built DLL and calls every export.
 #   cmake --build <dir> --target shroudforge-runtime-test-input-host
 #   wine <dir>/bin/shroudforge-runtime-test-input-host.exe <OUT>/shroudforge/shroudforge-runtime.dll
