@@ -177,9 +177,10 @@ public:
             if (!live(rva, out, size)) return false;
             restore(*changes, rva, out, size, live, file);
             // After every read above: unchanged, so the list covers each byte they saw (see the top of this file). A host
-            // whose generation never settles (it writes code all the time, or its two functions disagree) gets the last
-            // read: a byte is only ever put back where it is the host's installed byte over the file's own.
-            if (ask() == used || round == 15) return true;
+            // whose generation never settles (it writes code all the time, or its two functions disagree) gets plain live
+            // bytes after the 16th read: judged exactly as without a host.
+            if (ask() == used) return true;
+            if (round == 15) return live(rva, out, size);
             refresh(image_size, used);
         }
     }

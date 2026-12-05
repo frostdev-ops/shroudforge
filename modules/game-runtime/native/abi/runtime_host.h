@@ -98,7 +98,9 @@ typedef struct KfcRuntimeHost {
      *   it waits for a code writer of the host that is busy.
      *   The list: records `uint32 rva, uint32 size, uint8 original[size], uint8 installed[size]` (little-endian, no
      *   padding), sorted by rva, not overlapping, size at least 1. original: the bytes there before the host's first
-     *   change; installed: the bytes its changes leave there now. A malformed list is ignored as a whole. */
+     *   change; installed: the bytes its changes leave there now (equal where a change left a byte as it was). One
+     *   record is one change, judged whole: kfc-runtime reads it as the file's bytes only when all of its installed
+     *   bytes are there and all of its original bytes are the file's. A malformed list is ignored as a whole. */
     uint64_t(KFC_RUNTIME_CALL* code_changes_generation)(void);
     size_t(KFC_RUNTIME_CALL* code_changes)(uint8_t* out, size_t capacity, uint64_t* generation);
 } KfcRuntimeHost;

@@ -477,9 +477,12 @@ bool EvidenceUnchanged(const CodeEvidence& evidence) {
         if (copy(observed.data(), reinterpret_cast<const void*>(block.address), block.bytes.size()) &&
             std::equal(block.bytes.begin(), block.bytes.end(), observed.begin())) continue;
         // Kiln layer: read again with the host's own code changes read as the file's (kiln_host_code.h), so a change
-        // the host made after the evidence was captured (a setting switched on mid-session) is no change of it.
-        if (!KilnHostCode::source().Offered() || !live_at(block.address, observed.data(), block.bytes.size()) ||
-            !std::equal(block.bytes.begin(), block.bytes.end(), observed.begin())) return false;
+        // the host made after the evidence was captured (a setting switched on mid-session) is no change of it. That
+        // read fetches the host's list and may throw (an allocation): then the evidence counts as changed.
+        try {
+            if (!KilnHostCode::source().Offered() || !live_at(block.address, observed.data(), block.bytes.size()) ||
+                !std::equal(block.bytes.begin(), block.bytes.end(), observed.begin())) return false;
+        } catch (...) { return false; }
     }
     return true;
 }

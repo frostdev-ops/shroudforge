@@ -297,11 +297,14 @@ void test_source() {
     check(source.Read(kImage, kApply, b, sizeof b, racing, file_rva) && written &&
               !std::memcmp(b, file_bytes.data() + kApply, sizeof b),
           "a write between the list and the copy, half done during it: copied again, read as the file's");
-    // a host whose generation never settles: the reader still answers
+    // a host whose generation never settles: the reader still answers, after 16 rounds with the plain live bytes (judged
+    // exactly as without a host, Kiln's change at kApply + 1 included)
     const auto restless = +[]() -> std::uint64_t { return ++generation; };
     source.Offer(restless, &host_list);
-    check(host_read(kApply, b, sizeof b) && !std::memcmp(b, file_bytes.data() + kApply, sizeof b),
-          "a generation that never settles: an answer after a few rounds");
+    list_calls = 0;
+    check(host_read(kApply, b, sizeof b) && !std::memcmp(b, memory.data() + kApply, sizeof b) &&
+              std::memcmp(b, file_bytes.data() + kApply, sizeof b) && list_calls > 2 && list_calls <= 32,
+          "a generation that never settles: after 16 rounds, the plain live bytes");
     source.Offer(&host_generation, &host_list);
     // the list grows between its size and its fetch
     on_list = [&] { kiln_change(kClamp + 6, {0x99}); };
