@@ -16,8 +16,9 @@
 // A range that holds the file's bytes needs nothing; every other byte is read as it is, so another module's patch is
 // judged exactly as before.
 //
-// Freshness without a lock on the hot path: Kiln records a change (and moves the generation) before it writes it, and
-// the list is fetched under the lock Kiln's writers hold. Read() takes the list it has, copies the live bytes, and only
+// Freshness without a lock on the hot path: Kiln records a change (and moves the generation) before it writes it, drops
+// the record (moving it again) before it writes the old bytes back, and the list is fetched under the lock Kiln's
+// writers hold. Read() takes the list it has, copies the live bytes, and only
 // then asks the generation: unchanged, so every byte it copied belongs to a state that list covers. Moved, so it fetches
 // the list again (waiting for a writer that is busy) and copies again, so a write half done during the first copy is
 // read whole.
