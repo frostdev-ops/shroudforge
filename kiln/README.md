@@ -54,6 +54,23 @@ offered `size`) takes the write and its availability instead; SF then never reso
 back, 3 uncertain) and logs every refusal. A host without them, or SF's own `winmm.dll` bootstrap, keeps upstream's
 writer. Test: `kfc-runtime-test-engine-hooks` (section "voxel writer").
 
+## The host's own code changes (Kiln 0.2.0-dev.32.19, sf-hostpatch)
+
+The native runtime's original-code reader compares the loaded code with the exe file before a contract may use it
+(`code-inventory/resolve_original_call_graph.cpp`): a change it cannot explain refuses the whole file (then every
+function is read live, and one whose entry jumps out of the image cannot be read), a mid hook holds its function, and
+evidence that differs later drops the contract. Kiln changes the game's code for its mods (kiln.hooks' links and
+patches, kiln-content's stack and level guards), so with Kiln Auto Loot's bigger stacks and kiln-gameplay's PlaceProp
+hooks `runtime.world.entity.spawn` stayed "not ready". A host table that also fills `code_changes_generation` and
+`code_changes` (`abi/runtime_host.h`, inside the offered `size`) lists those changes (rva, original and installed bytes).
+The reader then reads such a range as the file's bytes, but only while the range holds exactly the installed bytes over
+exactly the file's own, inside the file's executable sections (`code-inventory/kiln_host_code.h`); another module's
+change, or a host change over one, is judged as before. Kiln records a change before it writes it and the reader asks
+the generation after each read, so a change made after the file check (a setting switched on later) never counts as a
+difference. Tests: `kiln/native/tests/test-host-code.sh` (portable, with the file check), `kfc-runtime-test-host-code`
+(Windows: the real reader against an exe and its file, one process per case) and `kfc-runtime-test-engine-hooks`
+(section "host code changes").
+
 ## Profile selection without a loop (Kiln 0.2.0-dev.32.8, sf-guard)
 
 Upstream's `KfcRuntimeTick` runs `ResourceRuntime::Initialize` every two seconds while no resource profile is loaded

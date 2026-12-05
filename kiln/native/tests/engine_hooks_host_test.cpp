@@ -16,6 +16,7 @@
 #include <vector>
 
 #include "abi/runtime_host.h"
+#include "code-inventory/kiln_host_code.h"
 #include "engine-context/observe_entity_manager.h"
 #include "engine-context/world_context.h"
 #include "engine-hooks/install_engine_hooks.h"
@@ -261,6 +262,13 @@ bool KFC_RUNTIME_CALL fake_voxel_write(const std::int32_t* origin, const std::ui
     return g_voxels.result;
 }
 
+// The host's own code changes (runtime_host.h code_changes_generation / code_changes): an empty list, generation 7.
+std::uint64_t KFC_RUNTIME_CALL fake_changes_generation() { return 7; }
+std::size_t KFC_RUNTIME_CALL fake_changes(std::uint8_t*, std::size_t, std::uint64_t* generation) {
+    *generation = 7;
+    return 0;
+}
+
 KfcRuntimeHost make_host() {
     KfcRuntimeHost h{};
     h.size = sizeof h;
@@ -489,6 +497,29 @@ int main() {
         CHECK(got == ok && outcome == want, "host %d/%u -> %d/%u (want %d/%u)", result, reported, got, outcome, ok, want);
     }
     CHECK(KfcRuntimeSetHost(nullptr) && !EngineHooks::HostVoxelWriter(), "NULL takes the writer away too");
+
+    // ---- 7. the host's own code changes (Kiln 0.2.0-dev.32.19): optional, both members inside the offered size ----
+    // What the original-code reader does with them: kiln/native/tests/host_code_test.cpp and host_code_graph_test.cpp.
+    std::puts("== host code changes");
+    CHECK(!KilnHostCode::source().Offered(), "no host: no list");
+    CHECK(KfcRuntimeSetHost(&full) && !KilnHostCode::source().Offered(), "a host without the members offers no list");
+    KfcRuntimeHost cut_changes = make_host();
+    cut_changes.code_changes_generation = &fake_changes_generation;
+    cut_changes.code_changes = &fake_changes;
+    cut_changes.size = static_cast<uint32_t>(offsetof(KfcRuntimeHost, code_changes));  // an older host's table
+    CHECK(KfcRuntimeSetHost(&cut_changes) && !KilnHostCode::source().Offered(), "list members past the offered size are not read");
+    KfcRuntimeHost half_changes = make_host();
+    half_changes.code_changes = &fake_changes;
+    CHECK(KfcRuntimeSetHost(&half_changes) && !KilnHostCode::source().Offered(), "one list member alone is no list");
+    KfcRuntimeHost with_changes = make_host();
+    with_changes.code_changes_generation = &fake_changes_generation;
+    with_changes.code_changes = &fake_changes;
+    CHECK(KfcRuntimeSetHost(&with_changes) && KilnHostCode::source().Offered() && !EngineHooks::HostVoxelWriter(),
+          "a host with both list members offers its list (and no voxel writer)");
+    CHECK(!KfcRuntimeSetHost(&small) && KilnHostCode::source().Offered(), "a refused table leaves the list alone");
+    CHECK(KfcRuntimeSetHost(&v1) && !KilnHostCode::source().Offered(), "a later table without the members takes it away");
+    CHECK(KfcRuntimeSetHost(&with_changes) && KfcRuntimeSetHost(nullptr) && !KilnHostCode::source().Offered(),
+          "NULL takes the list away too");
 
     std::printf("%s (%d failure(s))\n", g_failures ? "FAILED" : "ALL PASSED", g_failures);
     return g_failures ? 1 : 0;

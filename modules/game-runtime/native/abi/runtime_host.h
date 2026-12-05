@@ -80,6 +80,26 @@ typedef struct KfcRuntimeHost {
     uint32_t(KFC_RUNTIME_CALL* voxel_write_ready)(void);
     bool(KFC_RUNTIME_CALL* voxel_write)(const int32_t* origin, const uint32_t* dimensions, const uint16_t* values,
                                         size_t count, uint32_t* outcome);
+
+    /* ---- the host's own changes to the game's code (Kiln 0.2.0-dev.32.19, optional; the version stays 1) ----
+     * A table whose size does not cover both members, or with either NULL, has none: kfc-runtime then judges every change
+     * to the game's code as before. With them, kfc-runtime's original-code reader (the executable-file check, the
+     * original call graph and its evidence checks; code-inventory/kiln_host_code.h) reads a range the host changed as the
+     * exe file's bytes, but only while the range holds exactly the bytes the host wrote there, over exactly the file's
+     * own bytes, inside the image's code. Anything else there, another module's patch included, is judged as before.
+     *
+     * code_changes_generation: a number that moves before the host writes a change it lists (it records the change
+     *   first) and when it takes one back. Any thread, no lock and no wait: kfc-runtime asks it after every read of the
+     *   live code it compares.
+     * code_changes: the whole list, written to `out` only when `capacity` holds all of it; returns the bytes the list
+     *   takes (above `capacity`: nothing written, ask again with that much room). *generation: the generation the list
+     *   belongs to. It takes the lock the host's code writers hold while they record and write, so a change they are
+     *   making is finished and in the list when it returns. Any thread; never from inside a hook callback the host runs.
+     *   The list: records `uint32 rva, uint32 size, uint8 original[size], uint8 installed[size]` (little-endian, no
+     *   padding), sorted by rva, not overlapping, size at least 1. original: the bytes there before the host's first
+     *   change; installed: the bytes its changes leave there now. A malformed list is ignored as a whole. */
+    uint64_t(KFC_RUNTIME_CALL* code_changes_generation)(void);
+    size_t(KFC_RUNTIME_CALL* code_changes)(uint8_t* out, size_t capacity, uint64_t* generation);
 } KfcRuntimeHost;
 
 KFC_RUNTIME_API bool KFC_RUNTIME_CALL KfcRuntimeSetHost(const KfcRuntimeHost* host);

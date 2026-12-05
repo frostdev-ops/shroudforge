@@ -37,6 +37,18 @@ target_compile_definitions(kfc-runtime-test-engine-hooks PRIVATE KFC_RUNTIME_BUI
 set_property(TARGET kfc-runtime-test-engine-hooks PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
 set_target_properties(kfc-runtime-test-engine-hooks PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
 
+# The host's own code changes (abi/runtime_host.h code_changes, code-inventory/kiln_host_code.h) through the real
+# original-code reader, against this exe's own code and its file (Kiln 0.2.0-dev.32.19). Windows only: each case runs in
+# a process of its own (the file is compared once per process); the portable half is tests/test-host-code.sh.
+#   cmake --build <dir> --target kfc-runtime-test-host-code && <dir>/bin/kfc-runtime-test-host-code.exe
+add_executable(kfc-runtime-test-host-code EXCLUDE_FROM_ALL tests/host_code_graph_test.cpp)
+target_include_directories(kfc-runtime-test-host-code PRIVATE "${_kiln_native}" "${_kiln_native}/json/single_include")
+target_compile_features(kfc-runtime-test-host-code PRIVATE cxx_std_20)
+target_compile_definitions(kfc-runtime-test-host-code PRIVATE KFC_RUNTIME_BUILD WIN32_LEAN_AND_MEAN NOMINMAX)
+target_link_libraries(kfc-runtime-test-host-code PRIVATE Zydis)
+set_property(TARGET kfc-runtime-test-host-code PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+set_target_properties(kfc-runtime-test-host-code PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+
 # Upstream's native mutation contract test compiles the voxel writer, which asks the host voxel writer first (Kiln fork,
 # 0.2.0-dev.31.18), without the engine-hook installer: give it the installer's answers without a host.
 #   cmake --build <dir> --target kfc-runtime-test-native-mutation-contract

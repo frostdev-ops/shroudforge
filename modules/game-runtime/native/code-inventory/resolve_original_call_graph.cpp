@@ -1,5 +1,6 @@
 #include "code-inventory/resolve_original_call_graph.h"
 #include "code-inventory/inspect_game_functions.h"
+#include "code-inventory/kiln_host_code.h"
 #include "named-services/named_service_contract.h"
 #include <cstring>
 #include <deque>
@@ -15,6 +16,13 @@ namespace OriginalCode {
 namespace {
 using NamedServiceImplementation::copy;
 using Range = OriginalFile::Range;
+// Kiln layer (kiln_host_code.h): the host's own changes to the game's code read as the file's bytes. read_live: `size`
+// live bytes at base + rva that way; live_at: the same by address inside the image, a plain copy outside it. Both are
+// exactly the live bytes until the file is read (host_file, set by FileImage before its comparison) and without a host.
+struct FileImage;
+std::atomic<const FileImage*> host_file{nullptr};
+bool read_live(std::uintptr_t base, std::uint32_t image_size, std::uint32_t rva, void* out, std::size_t size);
+bool live_at(std::uint64_t at, void* out, std::size_t size);
 struct Image {
     std::uintptr_t base{};
     std::uint32_t size{};
@@ -25,8 +33,7 @@ struct Image {
     std::vector<IMAGE_SECTION_HEADER> sections;
 
     bool Read(std::uint32_t offset, void* out, std::size_t bytes) const {
-        return offset <= size && bytes <= size - offset &&
-            copy(out, reinterpret_cast<const void*>(base + offset), bytes);
+        return offset <= size && bytes <= size - offset && read_live(base, size, offset, out, bytes);
     }
     Image() {
         base = reinterpret_cast<std::uintptr_t>(GetModuleHandleW(nullptr));
@@ -185,9 +192,7 @@ struct FileImage {
         Reader file=[&](std::uint64_t at,void* out,std::size_t size) {
             return at>=im.base && at-im.base<=UINT32_MAX && Read(static_cast<std::uint32_t>(at-im.base),out,size);
         };
-        Reader live=[](std::uint64_t at,void* out,std::size_t size) {
-            return copy(out,reinterpret_cast<const void*>(static_cast<std::uintptr_t>(at)),size);
-        };
+        Reader live=[](std::uint64_t at,void* out,std::size_t size) { return live_at(at,out,size); };
         return OriginalFile::admit(im.base,entry,found->second,file,live,instruction_length,detour_target,record);
     }
     // First-use resolution before the caller acquires a Scene gate; never repeated by cached validation.
@@ -202,9 +207,7 @@ struct FileImage {
         Reader file=[&](std::uint64_t at,void* out,std::size_t size) {
             return at>=im.base && at-im.base<=UINT32_MAX && Read(static_cast<std::uint32_t>(at-im.base),out,size);
         };
-        Reader live=[](std::uint64_t at,void* out,std::size_t size) {
-            return copy(out,reinterpret_cast<const void*>(static_cast<std::uintptr_t>(at)),size);
-        };
+        Reader live=[](std::uint64_t at,void* out,std::size_t size) { return live_at(at,out,size); };
         const auto result=own_patches.WithPatches([&](auto own) {
             return OriginalFile::compare_image(im.base,im.size,code,im.range_owners,im.procedures,
                 [&](std::uint32_t rva,void* out,std::size_t size){return im.Read(rva,out,size);},
@@ -212,6 +215,18 @@ struct FileImage {
                 file,live,instruction_length,detour_target,own);
         });
         char message[256];
+        // Kiln layer: what the host declared of its own code changes, and how many of them read as the file's bytes.
+        if (KilnHostCode::source().Offered()) {
+            std::size_t listed{}, restored{};
+            KilnHostCode::source().Count(im.size,listed,restored,
+                [&](std::uint32_t at,std::uint8_t* out,std::size_t size) {
+                    return copy(out,reinterpret_cast<const void*>(im.base+at),size);
+                },
+                [this](std::uint32_t at,std::uint8_t* out,std::size_t size) { return Read(at,out,size); });
+            std::snprintf(message,sizeof(message),"ShroudForge original call graph: the host lists %zu change(s) of its own "
+                "to the game's code, %zu read as the file's bytes (any other change is judged as before)\n",listed,restored);
+            file_log('I',message);
+        }
         if (result.reason) {
             std::snprintf(message,sizeof(message),"%s (RVA 0x%08x)",result.reason,result.rva);
             Refuse(message);return false;
@@ -293,11 +308,26 @@ struct FileImage {
                 }
                 if (const auto reason=OriginalFile::relocate(table,layout.size,delta,code,loaded_table)) {Refuse(reason);return;}
             }
+            host_file.store(this,std::memory_order_release);  // Kiln layer: the relocated file's code, for read_live
             if (CompareImage()) { matched=true; usable.store(true); }
         } catch (...) {Refuse("exception loading executable sections");}
     }
 };
 const FileImage& file_image() { static const FileImage value;return value; }
+
+bool read_live(std::uintptr_t base, std::uint32_t image_size, std::uint32_t rva, void* out, std::size_t size) {
+    const auto* file = host_file.load(std::memory_order_acquire);
+    if (!file || !KilnHostCode::source().Offered()) return copy(out, reinterpret_cast<const void*>(base + rva), size);
+    return KilnHostCode::source().Read(image_size, rva, static_cast<std::uint8_t*>(out), size,
+        [base](std::uint32_t at, std::uint8_t* to, std::size_t n) { return copy(to, reinterpret_cast<const void*>(base + at), n); },
+        [file](std::uint32_t at, std::uint8_t* to, std::size_t n) { return file->Read(at, to, n); });
+}
+bool live_at(std::uint64_t at, void* out, std::size_t size) {
+    const auto& im = image();
+    if (im.size && at >= im.base && at - im.base <= im.size && size <= im.size - (at - im.base))
+        return read_live(im.base, im.size, static_cast<std::uint32_t>(at - im.base), out, size);
+    return copy(out, reinterpret_cast<const void*>(static_cast<std::uintptr_t>(at)), size);
+}
 
 // An image that never matched retains pre-PR live-only resolution. Once matched, a procedure mismatch must stay
 // refused on retries, even when it disables future file reads; otherwise a mid hook becomes selectable live.
@@ -362,7 +392,7 @@ bool read_leaf(std::uintptr_t entry, const ZydisDecoder& decoder, Procedure& res
     std::vector<std::uint8_t> bytes(count), repeated(count);
     const auto read = [&](std::uint8_t* out) {
         return file ? file->Read(static_cast<std::uint32_t>(offset), out, count)
-                    : copy(out, reinterpret_cast<const void*>(entry), count);
+                    : read_live(im.base, im.size, static_cast<std::uint32_t>(offset), out, count);
     };
     if (!read(bytes.data())) return false;
     std::set<std::uintptr_t> pending{entry};
@@ -443,8 +473,12 @@ bool EvidenceUnchanged(const CodeEvidence& evidence) {
     if (evidence.empty()) return false;
     std::array<std::uint8_t, 4096> observed{};
     for (const auto& block : evidence) {
-        if (!block.address || block.bytes.empty() || block.bytes.size() > observed.size() ||
-            !copy(observed.data(), reinterpret_cast<const void*>(block.address), block.bytes.size()) ||
+        if (!block.address || block.bytes.empty() || block.bytes.size() > observed.size()) return false;
+        if (copy(observed.data(), reinterpret_cast<const void*>(block.address), block.bytes.size()) &&
+            std::equal(block.bytes.begin(), block.bytes.end(), observed.begin())) continue;
+        // Kiln layer: read again with the host's own code changes read as the file's (kiln_host_code.h), so a change
+        // the host made after the evidence was captured (a setting switched on mid-session) is no change of it.
+        if (!KilnHostCode::source().Offered() || !live_at(block.address, observed.data(), block.bytes.size()) ||
             !std::equal(block.bytes.begin(), block.bytes.end(), observed.begin())) return false;
     }
     return true;
@@ -795,7 +829,10 @@ bool ResolveNamedSystemCode(const char* exact_name, std::uintptr_t& output) {
                 }
         Procedure code;
         if (!selected) { kiln_resolve_failure = "no descriptor of that name"; return false; }
-        if (!ReadProcedure(selected, code)) {
+        // Kiln layer: the host's own code changes read as the file's bytes once the file is read (kiln_host_code.h):
+        // when the root is unreadable with a host, read the file now and try once more.
+        if (!ReadProcedure(selected, code) &&
+            !(KilnHostCode::source().Offered() && (static_cast<void>(file_image()), ReadProcedure(selected, code)))) {
             std::snprintf(kiln_resolve_detail, sizeof(kiln_resolve_detail),
                 "its code at rva 0x%llx is unreadable, for example a jump out of the image another module placed in it",
                 static_cast<unsigned long long>(selected - image().base));

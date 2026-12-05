@@ -1,5 +1,6 @@
 #include "abi/runtime_host.h"
 #include "engine-hooks/scan_executable_signature.h"
+#include "code-inventory/kiln_host_code.h"
 #include "engine-hooks/allocate_near_code.h"
 #include "engine-hooks/encode_relative_jump.h"
 #include "engine-hooks/install_engine_hooks.h"
@@ -206,7 +207,12 @@ bool install_hook(std::uint8_t* base, const char* name, std::string_view signatu
 namespace EngineHooks {
 // Kiln fork (abi/runtime_host.h). A refused table leaves the previous state alone.
 bool SetHost(const KfcRuntimeHost* offered) {
-    if (!offered) { host = {}; host_offered = false; return true; }
+    if (!offered) {
+        host = {};
+        host_offered = false;
+        KilnHostCode::source().Offer(nullptr, nullptr);
+        return true;
+    }
     const auto required = offsetof(KfcRuntimeHost, remove_hook) + sizeof(offered->remove_hook);
     if (offered->size < required || offered->version < KFC_RUNTIME_HOST_VERSION ||
         !offered->find_signature || !offered->install_hook || !offered->remove_hook) return false;
@@ -222,6 +228,14 @@ bool SetHost(const KfcRuntimeHost* offered) {
         host.voxel_write_ready = offered->voxel_write_ready;
         host.voxel_write = offered->voxel_write;
     }
+    // the optional list of the host's own code changes (Kiln 0.2.0-dev.32.19): both members inside the offered size, both
+    // set, or none. The original-code reader reads those changes as the file's bytes (code-inventory/kiln_host_code.h).
+    const auto changes = offsetof(KfcRuntimeHost, code_changes) + sizeof(offered->code_changes);
+    if (offered->size >= changes && offered->code_changes_generation && offered->code_changes) {
+        host.code_changes_generation = offered->code_changes_generation;
+        host.code_changes = offered->code_changes;
+    }
+    KilnHostCode::source().Offer(host.code_changes_generation, host.code_changes);
     host_offered = true;
     return true;
 }
