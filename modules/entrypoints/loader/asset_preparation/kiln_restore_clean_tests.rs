@@ -121,6 +121,40 @@ fn another_writers_output_is_left_as_it_is() {
     untouched(&game, "is not the one ShroudForge's last startup pass left");
 }
 
+/// A same-size edit outside the resource hash's ends is still another writer's output when its mtime changes,
+/// including a subsecond change (the proof must not round to seconds on Windows or Linux).
+#[test]
+fn a_middle_resource_edit_with_a_changed_mtime_is_left_as_it_is() {
+    use std::time::{Duration, UNIX_EPOCH};
+    const EDGE: usize = 1 << 20;
+    let game = Game::new("restore-clean-resource-middle");
+    let path = game.0.join("enshrouded.kfc_resources");
+    // Pad the clean pair before the real pass, so its recorded output takes the sampled-hash path.
+    fs::File::options().write(true).open(&path).unwrap().set_len((4 * EDGE) as u64).unwrap();
+    game.package("alpha", "return {}", &[]);
+    run_startup(&game.0).unwrap();
+    assert!(shroudforge_game_assets::prepared_stamp::proves_live_output(&game.0, "enshrouded").is_ok());
+    let before = fs::read(&path).unwrap();
+    assert!(before.len() > 3 * EDGE);
+    let time = fs::metadata(&path).unwrap().modified().unwrap().duration_since(UNIX_EPOCH).unwrap();
+    // A different fraction of the same second: a seconds-only comparison would miss the edit.
+    let millis = if time.subsec_nanos() < 500_000_000 { 750 } else { 250 };
+    let changed = UNIX_EPOCH + Duration::from_secs(time.as_secs()) + Duration::from_millis(millis);
+    let mut foreign = before.clone();
+    foreign[2 * EDGE] ^= 1;
+    fs::write(&path, &foreign).unwrap();
+    fs::File::options().write(true).open(&path).unwrap().set_modified(changed).unwrap();
+    let actual = fs::metadata(&path).unwrap().modified().unwrap().duration_since(UNIX_EPOCH).unwrap();
+    assert_eq!(actual.as_secs(), time.as_secs());
+    assert_ne!(actual, time, "the file system must retain the subsecond mtime change");
+    let after = fs::read(&path).unwrap();
+    assert_eq!(after.len(), before.len());
+    assert_eq!(&after[..EDGE], &before[..EDGE]);
+    assert_eq!(&after[after.len() - EDGE..], &before[before.len() - EDGE..]);
+    assert_ne!(after[2 * EDGE], before[2 * EDGE]);
+    untouched(&game, "enshrouded.kfc_resources changed since ShroudForge's last startup pass");
+}
+
 #[test]
 fn a_pass_that_did_not_finish_or_failed_is_left_as_it_is() {
     let (game, _) = modded("restore-clean-preparing");

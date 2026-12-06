@@ -445,6 +445,9 @@ pub fn proves_live_output(root: &Path, file_name: &str) -> Result<(), String> {
         return Err(format!("the game's {file_name}.kfc is not the one ShroudForge's last startup pass left: another \
             program changed the game data since"));
     }
+    // Resource proof: size, full-precision mtime and SHA-256 of the first/last MiB, plus the backup identities and
+    // Steam build id below. Normal writers change size or mtime; a middle-only edit preserving both is not detected
+    // and is out of scope (coordinator decision, 2026-12-06), avoiding a whole-archive read on each modded start.
     if then["kfcResources"] != with_hash(&file("kfc_resources"), Some(EDGE))? {
         return Err(format!("the game's {file_name}.kfc_resources changed since ShroudForge's last startup pass"));
     }
@@ -489,6 +492,7 @@ fn capture(
 
 fn modified_nanos(metadata: &fs::Metadata) -> Result<String, String> {
     let time = metadata.modified().map_err(|error| error.to_string())?;
+    // Keep all subsecond precision exposed by metadata on Windows and Unix; never round to seconds.
     // Before 1970 or unreadable: no stamp to trust.
     let since = time
         .duration_since(UNIX_EPOCH)
@@ -537,6 +541,8 @@ pub(crate) fn with_hash(path: &Path, edge: Option<u64>) -> Result<Value, String>
     };
     let length = metadata.len();
     match edge {
+        // Large files use only their ends; the full-precision mtime below detects middle-only edits unless the
+        // writer preserves both size and mtime, which is outside the resource proof's scope.
         Some(edge) if length > edge * 2 => {
             take(&mut file, edge)?;
             file.seek(SeekFrom::End(-(edge as i64)))
