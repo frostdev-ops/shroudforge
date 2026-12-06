@@ -527,3 +527,53 @@ fn switching_the_last_startup_mod_off_puts_the_clean_copy_back_byte_for_byte() {
     assert!(read(&game, "enshrouded.kfc.bak") == vanilla.0 && read(&game, "enshrouded.kfc_resources.bak") == vanilla.1,
         "the clean copy stays");
 }
+
+/// Kiln's "Play once: Without mods" (kiln/abi/host_skip.h `shroudforge_host_skip_all_packages`): after a pass applied a
+/// startup mod, a start with every package off at the host's request runs the pass with none, so the clean copy goes
+/// back byte for byte; the package stays switched on on disk, and the next start with it applies it again. The host's
+/// list belongs to the process, so the play-once start runs in a child process.
+#[test]
+fn every_package_off_at_the_hosts_request_puts_the_clean_copy_back_and_the_next_start_applies_again() {
+    const CHILD: &str = "KILN_PLAY_ONCE_GAME";
+    if let Some(root) = std::env::var_os(CHILD) {
+        assert!(shroudforge_package::kiln_host_skip::HOST_SKIP.skip_all());
+        run_startup(Path::new(&root)).unwrap();
+        return;
+    }
+    let game = Game::new("play-once");
+    let vanilla = (read(&game, "enshrouded.kfc"), read(&game, "enshrouded.kfc_resources"));
+    game.package("alpha", "return {}", &[]);
+    run_startup(&game.0).unwrap();
+    assert_eq!(game.record()["mods"][0]["id"], "alpha", "{}", game.record());
+    let modded = (read(&game, "enshrouded.kfc"), read(&game, "enshrouded.kfc_resources"));
+    assert!(modded != vanilla, "the pass changed the game data");
+    let switch = shroudforge_loader_config::paths::mods_dir(&game.0).join("alpha/extended.mod.json");
+    let on = fs::read(&switch).unwrap();
+
+    let out = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "pregame::kiln_baseline_tests::every_package_off_at_the_hosts_request_puts_the_clean_copy_back_and_the_next_start_applies_again",
+            "--test-threads=1",
+        ])
+        .env(CHILD, &game.0)
+        .output()
+        .unwrap();
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(out.status.success() && text.contains("1 passed"), "{text}{}", String::from_utf8_lossy(&out.stderr));
+    let record = game.record();
+    assert_eq!(record["status"], "applied", "{record}");
+    assert_eq!(record["mods"], serde_json::json!([]), "{record}");
+    assert!(read(&game, "enshrouded.kfc") == vanilla.0, "the clean header is back");
+    assert!(read(&game, "enshrouded.kfc_resources") == vanilla.1, "the clean resource file is back, byte for byte");
+    assert!(read(&game, "enshrouded.kfc.bak") == vanilla.0 && read(&game, "enshrouded.kfc_resources.bak") == vanilla.1,
+        "the clean copy stays");
+    assert_eq!(fs::read(&switch).unwrap(), on, "the package is still switched on on disk");
+
+    // the next start with the mod on applies it again
+    run_startup(&game.0).unwrap();
+    let record = game.record();
+    assert_eq!(record["status"], "applied", "{record}");
+    assert_eq!(record["mods"][0]["id"], "alpha", "{record}");
+    assert!((read(&game, "enshrouded.kfc"), read(&game, "enshrouded.kfc_resources")) == modded, "the modded data is back");
+}

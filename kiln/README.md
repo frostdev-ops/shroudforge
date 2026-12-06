@@ -316,6 +316,21 @@ fails when the DLL lacks the export; `kiln/check-contract.py` compares the defin
 `cargo test -p shroudforge-package kiln_host_skip` (the manifest, the plan, the DLL plan, the sealed list) and
 `cargo test -p shroudforge-modloader --lib kiln_host_skip` (the export).
 
+Since 0.2.0-dev.32.25 the host can also have every package off for the start:
+
+```
+shroudforge_host_skip_all_packages(void)   // kiln/abi/host_skip.h
+```
+
+Kiln calls it for "Play once: Without mods": a start that runs no mod, but must not run on game data that an earlier
+start's pass changed (a player's play-once start crashed on the data of its last modded start). Every manifest read in
+this process is then switched off and the DLL Manager plans no DLL, so the startup pass runs with no startup mod: after
+an earlier pass it puts the clean copy back, as when the last startup mod is switched off. Nothing on disk changes
+otherwise: the packages keep their own switches, and the next start with them on applies them again. Same rules as the
+list (false once `shroudforge_prepare_startup` has begun), and one `[host-skip]` info line. Tests: the two commands
+above, and `cargo test -p shroudforge-modloader --lib every_package_off_at_the_hosts_request` (the pass: the clean copy
+back byte for byte, the next start applies the mod again).
+
 ## Textures on every core, and blobs made earlier in the pass (0.2.0-dev.31.13)
 
 **Block-compressed textures on several threads.** A texture-heavy startup pass spent nearly all its time in one

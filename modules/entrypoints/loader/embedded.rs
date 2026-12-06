@@ -365,6 +365,15 @@ pub unsafe extern "C" fn shroudforge_host_skip_packages(ids: *const u16) -> bool
     .unwrap_or(false)
 }
 
+/// Kiln layer (kiln/abi/host_skip.h): the host has every package off for this start (Kiln's "Play once: Without
+/// mods"): every manifest read in this process has it switched off, so the startup pass runs with no startup mod and
+/// puts the clean copy of the game data back, and the DLL Manager loads no DLL. False, and nothing changed, once
+/// `shroudforge_prepare_startup` has begun.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn shroudforge_host_skip_all_packages() -> bool {
+    std::panic::catch_unwind(|| shroudforge_package::kiln_host_skip::HOST_SKIP.skip_all()).unwrap_or(false)
+}
+
 /// Restore the verified vanilla asset pair without starting the mod runtime.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn shroudforge_prepare_vanilla(game: *const u16) -> bool {
@@ -435,6 +444,12 @@ pub unsafe extern "C" fn shroudforge_prepare_startup(game: *const u16) -> bool {
         };
         let _ = shroudforge_logging::initialize(&game, false);
         // Kiln layer: the host's list is fixed from here on (kiln/abi/host_skip.h)
+        if shroudforge_package::kiln_host_skip::HOST_SKIP.all() {
+            let _ = shroudforge_logging::append(&game, 'I', "host-skip",
+                "every package: off at the host's request (Kiln's play once without mods), so none runs this start and \
+                 the startup pass puts back the clean copy of the game data if an earlier pass changed it; no package's \
+                 files are changed");
+        }
         for id in shroudforge_package::kiln_host_skip::HOST_SKIP.seal() {
             let _ = shroudforge_logging::append(&game, 'I', "host-skip", &format!(
                 "{id}: off in the host's profile, so it does not run this start; its files are not changed"));

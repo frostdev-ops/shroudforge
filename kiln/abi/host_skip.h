@@ -17,6 +17,12 @@
  *  - Additive: several calls add to one list. An invalid id refuses the whole call and adds nothing.
  *  - True: every named package is off for this start. False: nothing was added, the packages run as before.
  *  - shroudforge_prepare_startup logs one info line per package ("[host-skip] <id>: off in the host's profile ...").
+ *
+ * shroudforge_host_skip_all_packages (0.2.0-dev.32.25): every package is off for this start, whatever its id or folder
+ * (Kiln's "Play once: Without mods"). The startup pass then runs with no startup mod and puts the clean copy of the game
+ * data back, and the DLL Manager loads no DLL. Same rules: optional export, call before shroudforge_prepare_startup
+ * (false from its start on, nothing changed), true when taken; shroudforge_prepare_startup logs one info line
+ * ("[host-skip] every package: off at the host's request ...").
  */
 #pragma once
 #include <stdbool.h>
@@ -27,6 +33,7 @@ extern "C" {
 #endif
 
 bool shroudforge_host_skip_packages(const uint16_t* ids);
+bool shroudforge_host_skip_all_packages(void);
 
 #ifdef __cplusplus
 }

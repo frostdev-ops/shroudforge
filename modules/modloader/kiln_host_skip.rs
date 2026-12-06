@@ -7,21 +7,38 @@
 //! manifest read in this process ([`crate::read_manifest`]) then has them switched off: the startup asset pass, the
 //! DLL Manager's plan and the live runtime leave them out. Nothing on disk changes, and a process whose host names
 //! none (ShroudForge's own bootstrap) behaves as upstream.
+//!
+//! A host can also have every package off for this start (`shroudforge_host_skip_all_packages`): Kiln's "Play once:
+//! Without mods", for which the host runs only the startup pass, so that with no startup mod on it puts the clean copy
+//! of the game data back.
 
 use std::collections::BTreeSet;
 
 use parking_lot::Mutex;
 
-/// The ids a host named, and whether the startup pass has begun (then the list is fixed for the process).
+#[derive(Default)]
+struct List {
+    ids: BTreeSet<String>,
+    /// every package is off ([`HostSkip::skip_all`])
+    all: bool,
+    /// the startup pass has begun: the list is fixed for the process
+    sealed: bool,
+}
+
+/// The ids a host named, whether it has every package off, and whether the startup pass has begun.
 #[derive(Default)]
 pub struct HostSkip {
-    inner: Mutex<(BTreeSet<String>, bool)>,
+    inner: Mutex<List>,
 }
 
 impl HostSkip {
     pub const fn new() -> Self {
         Self {
-            inner: Mutex::new((BTreeSet::new(), false)),
+            inner: Mutex::new(List {
+                ids: BTreeSet::new(),
+                all: false,
+                sealed: false,
+            }),
         }
     }
 
@@ -33,22 +50,39 @@ impl HostSkip {
             return false;
         }
         let mut inner = self.inner.lock();
-        if inner.1 {
+        if inner.sealed {
             return false;
         }
-        inner.0.extend(ids.into_iter().map(str::to_owned));
+        inner.ids.extend(ids.into_iter().map(str::to_owned));
         true
     }
 
+    /// Every package is off for this start, whatever its id or folder. False, and nothing changed, once the startup
+    /// pass has begun ([`HostSkip::seal`]).
+    pub fn skip_all(&self) -> bool {
+        let mut inner = self.inner.lock();
+        if inner.sealed {
+            return false;
+        }
+        inner.all = true;
+        true
+    }
+
+    /// Does the host have every package off ([`HostSkip::skip_all`])?
+    pub fn all(&self) -> bool {
+        self.inner.lock().all
+    }
+
     pub fn contains(&self, id: &str) -> bool {
-        self.inner.lock().0.contains(id)
+        let inner = self.inner.lock();
+        inner.all || inner.ids.contains(id)
     }
 
     /// The startup pass begins: no more ids are taken. The ids, sorted, for the log.
     pub fn seal(&self) -> Vec<String> {
         let mut inner = self.inner.lock();
-        inner.1 = true;
-        inner.0.iter().cloned().collect()
+        inner.sealed = true;
+        inner.ids.iter().cloned().collect()
     }
 }
 
@@ -171,6 +205,77 @@ mod tests {
             fs::read(own.join("extended.mod.json")).unwrap(),
             before,
             "nothing on disk changes"
+        );
+    }
+
+    #[test]
+    fn a_list_with_every_package_off_matches_any_id_until_sealed() {
+        let list = HostSkip::new();
+        assert!(!list.all() && !list.contains("quiver"));
+        assert!(list.skip_all());
+        assert!(list.all() && list.contains("quiver") && list.contains("a-folder-without-mod-json"));
+        assert!(list.add(["stacks"]), "ids may still be named");
+        assert_eq!(list.seal(), ["stacks"]);
+        assert!(!list.skip_all(), "after the startup pass began");
+        let late = HostSkip::new();
+        late.seal();
+        assert!(!late.skip_all() && !late.all() && !late.contains("quiver"));
+    }
+
+    /// Kiln's "Play once: Without mods": every package is off in this process, a runtime package with its DLL and a DLL
+    /// folder without mod.json alike: the manifest, the plan and the DLL plan leave them all out; nothing on disk
+    /// changes. In a child process: the list is the process's.
+    #[test]
+    fn every_package_off_leaves_the_manifest_the_plan_and_the_dll_plan_empty() {
+        const CHILD: &str = "KILN_HOST_SKIP_ALL_CHILD";
+        if std::env::var_os(CHILD).is_some() {
+            let (_temp, root) = game("all");
+            let own = package(&root, "kiln-test-all-own", "kiln-test-all-own");
+            package(&root, "kiln-test-all-other", "kiln-test-all-other");
+            let dll = shroudforge_loader_config::paths::mods_dir(&root).join("kiln-test-all-dll");
+            fs::create_dir_all(&dll).unwrap();
+            fs::write(dll.join("kiln-test-all-dll.dll"), b"MZ").unwrap();
+            fs::write(dll.join("native-plugin.ini"), "[Plugin]\nEnabled=true\nDll=kiln-test-all-dll.dll\n").unwrap();
+            let before = fs::read(own.join("extended.mod.json")).unwrap();
+            assert_eq!(
+                crate::dll_manager::resolve_load_plan(&root, false).entries.len(),
+                3,
+                "all three run while the host has none off"
+            );
+            assert!(HOST_SKIP.skip_all());
+            assert!(!read_manifest_path(&root, &own).unwrap().enabled);
+            let environment =
+                crate::ModEnvironment::load(camino::Utf8Path::from_path(&root).unwrap()).unwrap();
+            assert!(!environment.is_mod_enabled("kiln-test-all-own"));
+            assert!(!environment.is_mod_enabled("kiln-test-all-other"));
+            assert!(environment.plan(false, "1.8.1").is_empty());
+            assert!(
+                crate::dll_manager::resolve_load_plan(&root, false)
+                    .entries
+                    .is_empty(),
+                "the DLL Manager loads no DLL"
+            );
+            assert_eq!(
+                fs::read(own.join("extended.mod.json")).unwrap(),
+                before,
+                "nothing on disk changes"
+            );
+            return;
+        }
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "kiln_host_skip::tests::every_package_off_leaves_the_manifest_the_plan_and_the_dll_plan_empty",
+                "--test-threads=1",
+            ])
+            .env(CHILD, "1")
+            .output()
+            .unwrap();
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            out.status.success() && text.contains("1 passed"),
+            "{text}{}",
+            String::from_utf8_lossy(&out.stderr)
         );
     }
 
