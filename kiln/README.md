@@ -316,20 +316,34 @@ fails when the DLL lacks the export; `kiln/check-contract.py` compares the defin
 `cargo test -p shroudforge-package kiln_host_skip` (the manifest, the plan, the DLL plan, the sealed list) and
 `cargo test -p shroudforge-modloader --lib kiln_host_skip` (the export).
 
-Since 0.2.0-dev.32.25 the host can also have every package off for the start:
+## Restore-only: the clean copy back, nothing else (0.2.0-dev.32.25)
+
+Kiln's "Play once: Without mods" starts the game with no mod. A player's such start ran on the game data that his last
+modded start's pass had written, and the game crashed. The host now calls, instead of `shroudforge_prepare_startup`:
 
 ```
-shroudforge_host_skip_all_packages(void)   // kiln/abi/host_skip.h
+int32_t shroudforge_restore_clean(const uint16_t* game, char* reason, size_t reason_size)   // kiln/abi/restore_clean.h
 ```
 
-Kiln calls it for "Play once: Without mods": a start that runs no mod, but must not run on game data that an earlier
-start's pass changed (a player's play-once start crashed on the data of its last modded start). Every manifest read in
-this process is then switched off and the DLL Manager plans no DLL, so the startup pass runs with no startup mod: after
-an earlier pass it puts the clean copy back, as when the last startup mod is switched off. Nothing on disk changes
-otherwise: the packages keep their own switches, and the next start with them on applies them again. Same rules as the
-list (false once `shroudforge_prepare_startup` has begun), and one `[host-skip]` info line. Tests: the two commands
-above, and `cargo test -p shroudforge-modloader --lib every_package_off_at_the_hosts_request` (the pass: the clean copy
-back byte for byte, the next start applies the mod again).
+It puts the clean pair (`<stem>.kfc.bak`, `<stem>.kfc_resources.bak`) back in one transaction, after removing the
+record of the output that goes away, only when it can prove that the live pair is its last pass's output
+(`asset_preparation/kiln_restore_clean.rs`; the proof is `prepared_stamp::proves_live_output`: the header's whole
+SHA-256, the resource file's size, time and ends, both backups' size and time, Steam's build id), that pass completed
+(`state.json` "assets" `applied`, of this target), no change of the game data is pending (no transaction folder), and
+the clean copy passes the pass's own check (`check_working_baseline`, with Steam's manifest vouching for it). Anything
+else is left as it is, with the reason: another writer's output, a pass that did not finish or failed, an interrupted
+change (the next normal start's recovery finishes it), a clean copy the pass did not build over or that Steam's
+manifest does not list. No pass on record, or game data that is the clean copy byte for byte, is nothing to do.
+Nothing else runs: no settings or migrations, no updater or controller, no package scan, no record of a pass, and none
+of the normal pass's recovery. The next start with mods runs the pass again (its record no longer holds). Answers: 1
+restored, 0 nothing to do, -1 left as it is, -2 the restore did not complete. Kiln's first way (every package off and
+the normal pass) was dropped after its review: the pass replaced another writer's output, rewrote the player's settings
+in its migrations and started the config controller. `kiln/build.sh` fails when the DLL lacks the export;
+`kiln/check-contract.py` compares the definition with the header. Tests:
+`cargo test -p shroudforge-modloader --lib kiln_restore_clean` (8, through the export after a real pass: restored and
+applied again at the next start, nothing to do, another writer's output, a pass that did not finish or failed, an
+interrupted change, another clean copy, no updater or controller started, no settings rewritten; all 8 red against the
+first way).
 
 ## Textures on every core, and blobs made earlier in the pass (0.2.0-dev.31.13)
 

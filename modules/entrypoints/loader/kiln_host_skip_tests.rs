@@ -2,7 +2,7 @@
 //! Kiln layer: `shroudforge_host_skip_packages` (kiln/abi/host_skip.h) takes a host's list of packages that are off
 //! for this start; `modules/modloader/kiln_host_skip.rs` tests what the list does.
 
-use super::{shroudforge_host_skip_all_packages, shroudforge_host_skip_packages};
+use super::shroudforge_host_skip_packages;
 use shroudforge_package::kiln_host_skip::is_skipped;
 
 fn wide(text: &str) -> Vec<u16> {
@@ -28,26 +28,4 @@ fn the_export_refuses_what_is_no_list_of_ids() {
         !is_skipped("kiln-export-valid"),
         "an invalid list adds nothing"
     );
-}
-
-/// `shroudforge_host_skip_all_packages`: every package is off for the rest of the process. In a child process: the list
-/// is the process's, and every other test here reads manifests.
-#[test]
-fn the_export_has_every_package_off() {
-    const CHILD: &str = "KILN_HOST_SKIP_ALL_EXPORT_CHILD";
-    if std::env::var_os(CHILD).is_some() {
-        assert!(!is_skipped("kiln-export-any"));
-        assert!(unsafe { shroudforge_host_skip_all_packages() });
-        assert!(is_skipped("kiln-export-any") && is_skipped("a-dll-folder"));
-        shroudforge_package::kiln_host_skip::HOST_SKIP.seal();
-        assert!(!unsafe { shroudforge_host_skip_all_packages() }, "once the startup pass began");
-        return;
-    }
-    let out = std::process::Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", "kiln_host_skip_tests::the_export_has_every_package_off", "--test-threads=1"])
-        .env(CHILD, "1")
-        .output()
-        .unwrap();
-    let text = String::from_utf8_lossy(&out.stdout);
-    assert!(out.status.success() && text.contains("1 passed"), "{text}{}", String::from_utf8_lossy(&out.stderr));
 }

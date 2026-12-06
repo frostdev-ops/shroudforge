@@ -365,13 +365,45 @@ pub unsafe extern "C" fn shroudforge_host_skip_packages(ids: *const u16) -> bool
     .unwrap_or(false)
 }
 
-/// Kiln layer (kiln/abi/host_skip.h): the host has every package off for this start (Kiln's "Play once: Without
-/// mods"): every manifest read in this process has it switched off, so the startup pass runs with no startup mod and
-/// puts the clean copy of the game data back, and the DLL Manager loads no DLL. False, and nothing changed, once
-/// `shroudforge_prepare_startup` has begun.
+/// Kiln layer (kiln/abi/restore_clean.h): Kiln's "Play once: Without mods". The clean copy of the game data goes back
+/// only over the output ShroudForge's last startup pass left, as that pass's record proves it, and nothing else runs
+/// (asset_preparation/kiln_restore_clean.rs). 1 restored, 0 nothing to put back, -1 left as it is (nothing written), -2
+/// the restore did not complete; `reason` (UTF-8, NUL-terminated, cut to `reason_size`; may be null) says why.
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn shroudforge_host_skip_all_packages() -> bool {
-    std::panic::catch_unwind(|| shroudforge_package::kiln_host_skip::HOST_SKIP.skip_all()).unwrap_or(false)
+pub unsafe extern "C" fn shroudforge_restore_clean(
+    game: *const u16,
+    reason: *mut std::ffi::c_char,
+    reason_size: usize,
+) -> i32 {
+    let (code, words) = std::panic::catch_unwind(|| {
+        let mut length = 0usize;
+        while !game.is_null() && length < 32768 && unsafe { *game.add(length) } != 0 {
+            length += 1;
+        }
+        if length == 0 || length == 32768 {
+            return (-1, "no game folder was given".to_owned());
+        }
+        let root = PathBuf::from(String::from_utf16_lossy(unsafe { std::slice::from_raw_parts(game, length) }));
+        let _ = shroudforge_logging::initialize(&root, false);
+        match pregame::restore_clean(&root) {
+            pregame::Restore::Restored => (1, String::new()),
+            pregame::Restore::Nothing(why) => (0, why),
+            pregame::Restore::Untouched(why) => (-1, why),
+            pregame::Restore::Failed(why) => (-2, why),
+        }
+    })
+    .unwrap_or_else(|_| (-2, "ShroudForge stopped on an unexpected error".to_owned()));
+    if !reason.is_null() && reason_size > 0 {
+        let mut end = words.len().min(reason_size - 1);
+        while !words.is_char_boundary(end) {
+            end -= 1;
+        }
+        unsafe {
+            std::ptr::copy_nonoverlapping(words.as_ptr(), reason.cast::<u8>(), end);
+            *reason.add(end) = 0;
+        }
+    }
+    code
 }
 
 /// Restore the verified vanilla asset pair without starting the mod runtime.
@@ -444,12 +476,6 @@ pub unsafe extern "C" fn shroudforge_prepare_startup(game: *const u16) -> bool {
         };
         let _ = shroudforge_logging::initialize(&game, false);
         // Kiln layer: the host's list is fixed from here on (kiln/abi/host_skip.h)
-        if shroudforge_package::kiln_host_skip::HOST_SKIP.all() {
-            let _ = shroudforge_logging::append(&game, 'I', "host-skip",
-                "every package: off at the host's request (Kiln's play once without mods), so none runs this start and \
-                 the startup pass puts back the clean copy of the game data if an earlier pass changed it; no package's \
-                 files are changed");
-        }
         for id in shroudforge_package::kiln_host_skip::HOST_SKIP.seal() {
             let _ = shroudforge_logging::append(&game, 'I', "host-skip", &format!(
                 "{id}: off in the host's profile, so it does not run this start; its files are not changed"));

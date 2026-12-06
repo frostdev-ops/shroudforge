@@ -426,6 +426,40 @@ pub fn left_live_header(root: &Path, file_name: &str) -> bool {
     then["size"] == live["size"] && then["sha256"].is_string() && then["sha256"] == live["sha256"]
 }
 
+/// Kiln layer (0.2.0-dev.32.25, `shroudforge_restore_clean`): `Ok` when the live pair is the output the last successful
+/// pass left over the backups present, as its record holds them: the header by its size and whole SHA-256, the resource
+/// file by its size, last-write time and the SHA-256 of its ends, each backup by its size and last-write time, and
+/// Steam's build id. `Err` says what does not hold, in words. Nothing is written.
+pub fn proves_live_output(root: &Path, file_name: &str) -> Result<(), String> {
+    let path = record_path(root, file_name);
+    let recorded: Value = fs::read(&path)
+        .ok()
+        .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+        .filter(|recorded: &Value| {
+            LIVE_HEADER_SCHEMES.iter().any(|scheme| recorded["scheme"] == *scheme) && recorded["target"] == file_name
+        })
+        .ok_or_else(|| format!("there is no record of the output of ShroudForge's last startup pass ({})", path.display()))?;
+    let file = |suffix: &str| root.join(format!("{file_name}.{suffix}"));
+    let (then, header) = (&recorded["files"], with_hash(&file("kfc"), None)?);
+    if !then["kfc"]["sha256"].is_string() || (&then["kfc"]["size"], &then["kfc"]["sha256"]) != (&header["size"], &header["sha256"]) {
+        return Err(format!("the game's {file_name}.kfc is not the one ShroudForge's last startup pass left: another \
+            program changed the game data since"));
+    }
+    if then["kfcResources"] != with_hash(&file("kfc_resources"), Some(EDGE))? {
+        return Err(format!("the game's {file_name}.kfc_resources changed since ShroudForge's last startup pass"));
+    }
+    if then["kfcBackup"] != identity(&file("kfc.bak"))? || then["kfcResourcesBackup"] != identity(&file("kfc_resources.bak"))? {
+        return Err(format!("its clean copy ({file_name}.kfc.bak, {file_name}.kfc_resources.bak) changed since \
+            ShroudForge's last startup pass"));
+    }
+    let build = steam_build(root, file_name);
+    if recorded["build"] != build {
+        return Err(format!("the game was updated since ShroudForge's last startup pass (Steam build {}, now {build})",
+            recorded["build"]));
+    }
+    Ok(())
+}
+
 fn capture(
     root: &Path,
     file_name: &str,

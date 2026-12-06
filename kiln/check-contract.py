@@ -48,8 +48,12 @@ if not re.search(skip_pattern, src):
     raise SystemExit('host skip list signature changed: shroudforge_host_skip_packages')
 if 'bool shroudforge_host_skip_packages(const uint16_t* ids);' not in skip_header:
     raise SystemExit('kiln/abi/host_skip.h does not declare: shroudforge_host_skip_packages')
-skip_all_pattern = re.escape('#[unsafe(no_mangle)]') + r'\s*pub unsafe extern "C" fn shroudforge_host_skip_all_packages\(\s*\)\s*->\s*bool\s*\{'
-if not re.search(skip_all_pattern, src):
-    raise SystemExit('host skip list signature changed: shroudforge_host_skip_all_packages')
-if 'bool shroudforge_host_skip_all_packages(void);' not in skip_header:
-    raise SystemExit('kiln/abi/host_skip.h does not declare: shroudforge_host_skip_all_packages')
+
+# Kiln's restore-only entry (kiln/abi/restore_clean.h): the Rust definition and the C declaration must agree.
+restore_header = (root / 'kiln/abi/restore_clean.h').read_text()
+restore_pattern = (re.escape('#[unsafe(no_mangle)]') + r'\s*pub unsafe extern "C" fn shroudforge_restore_clean\(\s*game:\s*\*const u16,'
+                   r'\s*reason:\s*\*mut std::ffi::c_char,\s*reason_size:\s*usize,?\s*\)\s*->\s*i32\s*\{')
+if not re.search(restore_pattern, src):
+    raise SystemExit('restore-only signature changed: shroudforge_restore_clean')
+if 'int32_t shroudforge_restore_clean(const uint16_t* game, char* reason, size_t reason_size);' not in restore_header:
+    raise SystemExit('kiln/abi/restore_clean.h does not declare: shroudforge_restore_clean')
