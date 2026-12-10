@@ -322,7 +322,11 @@ pub fn restore_checked(game_dir: impl AsRef<Path>, file_name: &str) -> bool {
         }
     }
     // Kiln layer (KR-FTXE): only the bytes decide; a pair that is not exactly the clean copy is never taken for one.
-    if live_pair_is_baseline(game, file_name) == Ok(true) {
+    // And not while a change is still in flight: the next `recover` (the pass's own `begin`) would put its rollback
+    // copies back over these very files, so they would not stay the clean copy.
+    if !shroudforge_game_assets::transaction::in_flight(game, file_name)
+        && live_pair_is_baseline(game, file_name) == Ok(true)
+    {
         warn!(stem = file_name, "The game files are the clean asset baseline although its restore reported an error");
         return true;
     }

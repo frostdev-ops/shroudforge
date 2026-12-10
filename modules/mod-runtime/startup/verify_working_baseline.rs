@@ -1000,6 +1000,31 @@ mod tests {
         assert_eq!(set_aside(&game.0), aside);
     }
 
+    // Kiln layer (KR-FTXE review): game files that are the clean copy byte for byte, while a change is still in flight
+    // that cannot be undone now, are not taken for restored: the pass's own `begin` would undo that change later and
+    // put its rollback copies (the modded files) back under the pass.
+    #[test]
+    fn a_clean_looking_pair_with_a_change_in_flight_is_not_taken_for_restored() {
+        let game = folder("restore-in-flight");
+        archive(&game.0, "game 1", b"vanilla content");
+        back_up(&game.0);
+        baseline_record::record(&game.0, STEM).unwrap();
+        let stage = shroudforge_game_assets::transaction::directory(&game.0, STEM);
+        fs::create_dir(&stage).unwrap();
+        fs::write(stage.join("pending.json"), format!(r#"[["{STEM}.kfc",true]]"#)).unwrap();
+        // Its rollback copy cannot be read as a file now (held, or damaged): the undo fails, and stays for later.
+        fs::create_dir(stage.join(format!("{STEM}.kfc.rollback"))).unwrap();
+        assert_eq!(pair(&game.0, ""), pair(&game.0, ".bak"));
+        assert!(shroudforge_game_assets::transaction::in_flight(&game.0, STEM));
+        assert!(!restore_checked(&game.0), "a change in flight is not a restored baseline");
+        assert!(stage.join("pending.json").is_file(), "the journal stays for the next start");
+        fs::remove_dir(stage.join(format!("{STEM}.kfc.rollback"))).unwrap();
+        fs::write(stage.join(format!("{STEM}.kfc.rollback")), pair(&game.0, ".bak").0).unwrap();
+        assert!(restore_checked(&game.0), "once the change can be undone, the restore goes on");
+        assert!(!shroudforge_game_assets::transaction::in_flight(&game.0, STEM));
+        assert_eq!(pair(&game.0, ""), pair(&game.0, ".bak"));
+    }
+
     #[test]
     fn game_files_that_already_are_the_clean_copy_are_not_copied_again() {
         let game = folder("restore-same");
