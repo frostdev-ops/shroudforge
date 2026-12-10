@@ -527,3 +527,38 @@ fn switching_the_last_startup_mod_off_puts_the_clean_copy_back_byte_for_byte() {
     assert!(read(&game, "enshrouded.kfc.bak") == vanilla.0 && read(&game, "enshrouded.kfc_resources.bak") == vanilla.1,
         "the clean copy stays");
 }
+
+/// KR-FTXE (Kiln 32.31, a player's Portuguese Windows 11, 7 EML packs): the record of the last pass was gone
+/// (enshrouded.kfc.prepared.json: os error 2), so the pass put the clean copy back first. The transaction published the
+/// pair, but its emptied stage was "not empty" ("A pasta não está vazia. (os error 145)": another program still held a
+/// deleted rollback copy), the restore was reported failed, and the start dropped every asset mod. `hold_stage` keeps a
+/// real folder in the stage, the same OS error.
+#[test]
+fn a_stage_that_stays_not_empty_after_the_baseline_restore_does_not_drop_the_asset_mods() {
+    let game = Game::new("stage-not-empty");
+    let vanilla = (read(&game, "enshrouded.kfc"), read(&game, "enshrouded.kfc_resources"));
+    game.package("alpha", "return {}", &[]);
+    run_startup(&game.0).unwrap();
+    assert_eq!(game.record()["status"], "applied", "{}", game.record());
+    shroudforge_game_assets::prepared_stamp::forget(&game.0, "enshrouded").unwrap();
+
+    shroudforge_game_assets::transaction::fault::hold_stage(u32::MAX);
+    let result = run_startup(&game.0);
+    shroudforge_game_assets::transaction::fault::clear();
+    result.unwrap();
+    let record = game.record();
+    assert_eq!(record["status"], "applied", "{record}");
+    assert_eq!(record["mods"][0]["id"], "alpha", "{record}");
+    assert_eq!(record.get("recovery"), None, "{record}");
+    let aside = fs::read_dir(&game.0)
+        .unwrap()
+        .flatten()
+        .filter(|entry| entry.file_name().to_string_lossy().starts_with(".enshrouded.shroudforge-stage.stale-"))
+        .count();
+    assert!(aside >= 1, "the held stage was hit and went aside");
+    assert!(!shroudforge_game_assets::transaction::directory(&game.0, "enshrouded").exists());
+    assert!(read(&game, "enshrouded.kfc.bak") == vanilla.0 && read(&game, "enshrouded.kfc_resources.bak") == vanilla.1,
+        "the clean copy stays");
+    // and the next start has nothing to do
+    assert!(already_applied(&game.0, "enshrouded", false).unwrap());
+}

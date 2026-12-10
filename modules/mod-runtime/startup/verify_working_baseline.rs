@@ -911,4 +911,112 @@ mod tests {
         assert!(matches!(check_working_baseline(&game.0, STEM, false),
             Baseline::Refuse(why) if why.contains("the game's own enshrouded.kfc lists resource data")));
     }
+
+    // Kiln layer (KR-FTXE, Kiln 32.31 on a player's Windows 11): the restore's transaction published the pair, then its
+    // emptied stage folder was "not empty" (os error 145: another program still held a deleted rollback copy), and the
+    // restore was reported failed, so the start dropped every asset mod. `hold_stage` keeps a real folder in the stage:
+    // the same OS error on Windows, ENOTEMPTY elsewhere.
+
+    fn restore_checked(game: &Path) -> bool {
+        super::super::manage_asset_baseline::restore_checked(camino::Utf8Path::from_path(game).unwrap(), STEM)
+    }
+
+    fn pair(game: &Path, suffix: &str) -> (Vec<u8>, Vec<u8>) {
+        (
+            fs::read(game.join(format!("{STEM}.kfc{suffix}"))).unwrap(),
+            fs::read(game.join(format!("{STEM}.kfc_resources{suffix}"))).unwrap(),
+        )
+    }
+
+    fn set_aside(game: &Path) -> Vec<PathBuf> {
+        fs::read_dir(game)
+            .unwrap()
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|path| {
+                path.file_name()
+                    .and_then(|name| name.to_str())
+                    .is_some_and(|name| name.starts_with(&format!(".{STEM}.shroudforge-stage.stale-")))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_stage_that_stays_not_empty_after_the_restore_does_not_fail_it() {
+        let game = folder("restore-stage-held");
+        archive(&game.0, "game 1", b"vanilla content");
+        back_up(&game.0);
+        baseline_record::record(&game.0, STEM).unwrap();
+        mod_over(&game.0, b"modded content");
+        assert_ne!(pair(&game.0, ""), pair(&game.0, ".bak"));
+        shroudforge_game_assets::transaction::fault::hold_stage(u32::MAX);
+        let restored = restore_checked(&game.0);
+        shroudforge_game_assets::transaction::fault::clear();
+        assert!(restored, "the pair was published: the restore succeeded");
+        assert_eq!(pair(&game.0, ""), pair(&game.0, ".bak"));
+        assert!(!shroudforge_game_assets::transaction::directory(&game.0, STEM).exists());
+        assert_eq!(set_aside(&game.0).len(), 1, "the held stage went aside, nothing in it deleted");
+        // The next restore of a modded pair works as before.
+        mod_over(&game.0, b"modded again");
+        assert!(restore_checked(&game.0));
+        assert_eq!(pair(&game.0, ""), pair(&game.0, ".bak"));
+    }
+
+    #[test]
+    fn a_stage_that_is_not_empty_for_a_moment_is_waited_for() {
+        let game = folder("restore-stage-moment");
+        archive(&game.0, "game 1", b"vanilla content");
+        back_up(&game.0);
+        baseline_record::record(&game.0, STEM).unwrap();
+        mod_over(&game.0, b"modded content");
+        shroudforge_game_assets::transaction::fault::hold_stage(2);
+        let restored = restore_checked(&game.0);
+        shroudforge_game_assets::transaction::fault::clear();
+        assert!(restored);
+        assert_eq!(pair(&game.0, ""), pair(&game.0, ".bak"));
+        assert!(!shroudforge_game_assets::transaction::directory(&game.0, STEM).exists());
+        assert!(set_aside(&game.0).is_empty());
+    }
+
+    #[test]
+    fn a_leftover_stage_of_an_interrupted_run_does_not_stop_the_restore() {
+        let game = folder("restore-leftover-stage");
+        archive(&game.0, "game 1", b"vanilla content");
+        back_up(&game.0);
+        baseline_record::record(&game.0, STEM).unwrap();
+        mod_over(&game.0, b"modded content");
+        // What a run left that ended after its publication, with a folder in its stage.
+        let stage = shroudforge_game_assets::transaction::directory(&game.0, STEM);
+        fs::create_dir_all(stage.join("held")).unwrap();
+        fs::write(stage.join("held").join("keep"), b"kept").unwrap();
+        fs::write(stage.join("completed.json"), b"[]").unwrap();
+        assert!(restore_checked(&game.0));
+        assert_eq!(pair(&game.0, ""), pair(&game.0, ".bak"));
+        let aside = set_aside(&game.0);
+        assert_eq!(aside.len(), 1);
+        assert_eq!(fs::read(aside[0].join("held").join("keep")).unwrap(), b"kept");
+        // Idempotent.
+        assert!(restore_checked(&game.0));
+        assert_eq!(set_aside(&game.0), aside);
+    }
+
+    #[test]
+    fn game_files_that_already_are_the_clean_copy_are_not_copied_again() {
+        let game = folder("restore-same");
+        archive(&game.0, "game 1", b"vanilla content");
+        back_up(&game.0);
+        baseline_record::record(&game.0, STEM).unwrap();
+        // A transaction would remove its stage folder: none may run.
+        let ran = std::rc::Rc::new(std::cell::Cell::new(false));
+        let seen = ran.clone();
+        shroudforge_game_assets::transaction::fault::before_stage_removal_run(move |_| seen.set(true));
+        let restored = restore_checked(&game.0);
+        shroudforge_game_assets::transaction::fault::clear();
+        assert!(restored);
+        assert!(!ran.get(), "no transaction for a pair that is already the clean copy");
+        assert_eq!(pair(&game.0, ""), pair(&game.0, ".bak"));
+        assert_eq!(super::super::manage_asset_baseline::live_pair_is_baseline(&game.0, STEM), Ok(true));
+        mod_over(&game.0, b"modded content");
+        assert_eq!(super::super::manage_asset_baseline::live_pair_is_baseline(&game.0, STEM), Ok(false));
+    }
 }

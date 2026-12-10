@@ -286,26 +286,85 @@ pub fn restore(game_dir: impl AsRef<Path>, file_name: &str) -> bool {
 }
 
 /// Kiln layer: `restore` without the check, for a caller that has just made it.
+///
+/// KR-FTXE (0.2.0-dev.32.36): a restore whose transaction reported an error after it had published the pair (its stage
+/// folder could not be removed yet on a player's Windows, os error 145) was taken for a failed one, and the start dropped
+/// every asset mod. Now game files that already are the clean copy are not copied again, a failed attempt is rolled back
+/// and tried once more, and when the attempts fail the pair still counts as restored if the game files are, byte for
+/// byte, the clean copy.
 pub fn restore_checked(game_dir: impl AsRef<Path>, file_name: &str) -> bool {
     let game = game_dir.as_ref().as_std_path();
-    let result = (|| -> std::io::Result<()> {
-        let stage = shroudforge_game_assets::transaction::begin(game, file_name)?;
-        // Copy and flush the whole pair before publishing either file. The existing transaction publishes the header
-        // last and retains rollback copies if a replacement fails or the process ends during publication.
-        for extension in ["kfc", "kfc_resources"] {
-            let name = format!("{file_name}.{extension}");
-            std::fs::copy(game.join(format!("{name}.bak")), stage.join(name))?;
-        }
-        shroudforge_game_assets::transaction::commit(game, file_name)
-    })();
-    if let Err(error) = result {
-        error!(stem = file_name, error = %error, "Failed to restore the complete asset baseline");
+    for attempt in 1..=2 {
+        let result = (|| -> std::io::Result<()> {
+            // Kiln layer: an interrupted change is finished or undone first (`begin` would do the same), so that the
+            // comparison below reads the game files as they stay.
+            shroudforge_game_assets::transaction::recover(game, file_name)?;
+            if live_pair_is_baseline(game, file_name) == Ok(true) {
+                info!(stem = file_name, "The game files already are the clean asset baseline; nothing to restore");
+                return Ok(());
+            }
+            let stage = shroudforge_game_assets::transaction::begin(game, file_name)?;
+            // Copy and flush the whole pair before publishing either file. The existing transaction publishes the
+            // header last and retains rollback copies if a replacement fails or the process ends during publication.
+            for extension in ["kfc", "kfc_resources"] {
+                let name = format!("{file_name}.{extension}");
+                std::fs::copy(game.join(format!("{name}.bak")), stage.join(name))?;
+            }
+            shroudforge_game_assets::transaction::commit(game, file_name)
+        })();
+        let Err(error) = result else {
+            return true;
+        };
+        error!(stem = file_name, attempt, error = %error, "Failed to restore the complete asset baseline");
         if let Err(error) = shroudforge_game_assets::transaction::abort(game, file_name) {
             error!(stem = file_name, error = %error, "Baseline rollback remains pending for the next start");
+            break;
         }
-        return false;
     }
-    true
+    // Kiln layer (KR-FTXE): only the bytes decide; a pair that is not exactly the clean copy is never taken for one.
+    if live_pair_is_baseline(game, file_name) == Ok(true) {
+        warn!(stem = file_name, "The game files are the clean asset baseline although its restore reported an error");
+        return true;
+    }
+    false
+}
+
+/// Kiln layer: whether the game's pair (`<stem>.kfc`, `<stem>.kfc_resources`) and the clean copy (`.bak`) are the same
+/// bytes. Sizes first: a pass only appends to the resource file. A file that is missing or not a regular file is not
+/// the same; a read error is the error.
+pub fn live_pair_is_baseline(game: &std::path::Path, stem: &str) -> Result<bool, String> {
+    for extension in ["kfc", "kfc_resources"] {
+        let live = game.join(format!("{stem}.{extension}"));
+        let same = same_file(&live, &game.join(format!("{stem}.{extension}.bak")))
+            .map_err(|error| format!("{} cannot be compared with its clean copy: {error}", live.display()))?;
+        if !same {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+fn same_file(a: &std::path::Path, b: &std::path::Path) -> std::io::Result<bool> {
+    use std::io::Read;
+    let (Ok(one), Ok(two)) = (std::fs::symlink_metadata(a), std::fs::symlink_metadata(b)) else {
+        return Ok(false);
+    };
+    if !one.is_file() || !two.is_file() || one.len() != two.len() {
+        return Ok(false);
+    }
+    let (mut a, mut b) = (std::fs::File::open(a)?, std::fs::File::open(b)?);
+    let (mut x, mut y) = (vec![0u8; 1 << 16], vec![0u8; 1 << 16]);
+    let mut left = one.len();
+    while left > 0 {
+        let n = x.len().min(usize::try_from(left).unwrap_or(usize::MAX));
+        a.read_exact(&mut x[..n])?;
+        b.read_exact(&mut y[..n])?;
+        if x[..n] != y[..n] {
+            return Ok(false);
+        }
+        left -= n as u64;
+    }
+    Ok(true)
 }
 
 pub fn backup_companion_file(path: impl AsRef<std::path::Path>) -> bool {

@@ -9,7 +9,7 @@
 //! (the pass's baseline check proves only that the game files were built from the backup), rewrote the player's
 //! settings and started the config controller.
 
-use std::{fs, io::Read, path::Path};
+use std::{fs, path::Path};
 
 pub(crate) enum Restore {
     /// Its last pass's output was proven, and the clean copy is back.
@@ -70,7 +70,7 @@ fn decide(game: &Path) -> Restore {
         return Untouched(format!("an interrupted change of the game data is on record ({}); ShroudForge's next start \
             finishes or undoes it", stage.display()));
     }
-    match same_pair(game, stem) {
+    match shroudforge_api::live_pair_is_baseline(game, stem) {
         Ok(true) => {
             return Nothing(format!("the game data is already ShroudForge's clean copy ({stem}.kfc.bak, \
                 {stem}.kfc_resources.bak)"));
@@ -117,39 +117,4 @@ fn restore(game: &Path, stem: &str) -> Restore {
             was, or ShroudForge's next start finishes the change"
             .into()),
     }
-}
-
-/// Are the game's pair and the clean copy the same bytes? Sizes first: a pass only appends to the resource file.
-fn same_pair(game: &Path, stem: &str) -> Result<bool, String> {
-    for extension in ["kfc", "kfc_resources"] {
-        let live = game.join(format!("{stem}.{extension}"));
-        let same = same_file(&live, &game.join(format!("{stem}.{extension}.bak")))
-            .map_err(|error| format!("{} cannot be compared with its clean copy: {error}", live.display()))?;
-        if !same {
-            return Ok(false);
-        }
-    }
-    Ok(true)
-}
-
-fn same_file(a: &Path, b: &Path) -> std::io::Result<bool> {
-    let (Ok(one), Ok(two)) = (fs::symlink_metadata(a), fs::symlink_metadata(b)) else {
-        return Ok(false);
-    };
-    if !one.is_file() || !two.is_file() || one.len() != two.len() {
-        return Ok(false);
-    }
-    let (mut a, mut b) = (fs::File::open(a)?, fs::File::open(b)?);
-    let (mut x, mut y) = (vec![0u8; 1 << 16], vec![0u8; 1 << 16]);
-    let mut left = one.len();
-    while left > 0 {
-        let n = x.len().min(usize::try_from(left).unwrap_or(usize::MAX));
-        a.read_exact(&mut x[..n])?;
-        b.read_exact(&mut y[..n])?;
-        if x[..n] != y[..n] {
-            return Ok(false);
-        }
-        left -= n as u64;
-    }
-    Ok(true)
 }

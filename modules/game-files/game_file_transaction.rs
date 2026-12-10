@@ -119,9 +119,151 @@ fn clean(stage: &Path) -> io::Result<()> {
         files.push(entry.path());
     }
     for file in files {
-        fs::remove_file(file)?;
+        settled(|| match fs::remove_file(&file) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+            result => result,
+        })?;
     }
-    fs::remove_dir(stage)
+    settled(|| {
+        #[cfg(any(test, feature = "test-fixtures"))]
+        fault::before_stage_removal(stage);
+        fs::remove_dir(stage)
+    })
+}
+
+/// Kiln layer (KR-FTXE, 0.2.0-dev.32.36): Windows keeps the name of a file deleted while another program still has it
+/// open (an antivirus scanning the 200 MiB rollback copy a moment ago, a search indexer) until that program closes it,
+/// so the folder it was in is not empty yet: `remove_dir` fails with ERROR_DIR_NOT_EMPTY (os error 145), and a file
+/// held without delete sharing fails its own removal (5, 32). That passes in a moment, so the step is tried again for
+/// up to about 1.3 s before its error stands.
+fn settled(mut step: impl FnMut() -> io::Result<()>) -> io::Result<()> {
+    const WAITS_MS: [u64; 7] = [10, 20, 40, 80, 160, 320, 640];
+    let mut waits = WAITS_MS.iter();
+    loop {
+        match step() {
+            Err(error) if passing(&error) => match waits.next() {
+                Some(ms) => std::thread::sleep(std::time::Duration::from_millis(*ms)),
+                None => return Err(error),
+            },
+            result => return result,
+        }
+    }
+}
+
+/// Whether `error` is one that another program's open handle causes and that goes when it closes it.
+fn passing(error: &io::Error) -> bool {
+    if error.kind() == io::ErrorKind::DirectoryNotEmpty {
+        return true;
+    }
+    // ERROR_ACCESS_DENIED (a delete-pending file), ERROR_SHARING_VIOLATION, ERROR_LOCK_VIOLATION, ERROR_DIR_NOT_EMPTY
+    cfg!(windows) && matches!(error.raw_os_error(), Some(5 | 32 | 33 | 145))
+}
+
+/// Kiln layer (KR-FTXE): the start of the name a stage that could not be removed is kept under.
+fn set_aside_prefix(stem: &str) -> String {
+    format!(".{stem}.shroudforge-stage.stale-")
+}
+
+/// Kiln layer (KR-FTXE): a stage that holds no change in flight (no `pending.json`: its change was published or undone)
+/// but cannot be removed, such as a folder an interrupted run or another program left in it, or files another program
+/// still holds, is moved aside under `.<stem>.shroudforge-stage.stale-<n>` with everything in it, so that the next
+/// change gets a new stage. Nothing in it is deleted here, and nothing reads such a folder; `sweep` removes it once it
+/// holds only ShroudForge's own files.
+fn set_aside(root: &Path, stem: &str, stage: &Path) -> io::Result<()> {
+    if metadata(&stage.join("pending.json"))?.is_some() {
+        return Err(invalid());
+    }
+    let prefix = set_aside_prefix(stem);
+    for n in 1..=64u32 {
+        let aside = root.join(format!("{prefix}{n}"));
+        if metadata(&aside)?.is_some() {
+            continue;
+        }
+        return settled(|| fs::rename(stage, &aside));
+    }
+    Err(io::Error::new(
+        io::ErrorKind::AlreadyExists,
+        format!("64 stages are already set aside beside {}", stage.display()),
+    ))
+}
+
+/// Kiln layer (KR-FTXE): removes stages set aside earlier that hold only regular files (ShroudForge's own: journals,
+/// staged and rollback copies; `clean`'s rule). Anything else, a folder or a link, stays where it is. Best effort.
+fn sweep(root: &Path, stem: &str) {
+    let prefix = set_aside_prefix(stem);
+    let Ok(entries) = fs::read_dir(root) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let is_aside = entry
+            .file_name()
+            .to_str()
+            .and_then(|name| name.strip_prefix(&prefix))
+            .is_some_and(|n| !n.is_empty() && n.bytes().all(|byte| byte.is_ascii_digit()));
+        if is_aside {
+            let _ = clean(&entry.path());
+        }
+    }
+}
+
+/// Kiln layer (KR-FTXE): the stage holds no change in flight; it goes, or is set aside when it cannot go.
+fn settle(root: &Path, stem: &str, stage: &Path) -> io::Result<()> {
+    if let Err(error) = clean(stage) {
+        set_aside(root, stem, stage).map_err(|aside| {
+            io::Error::new(
+                error.kind(),
+                format!(
+                    "remove ShroudForge's asset stage {}: {error}; it could not be set aside either: {aside}",
+                    stage.display()
+                ),
+            )
+        })?;
+    }
+    sweep(root, stem);
+    Ok(())
+}
+
+/// Kiln layer (KR-FTXE): test faults, for the state another program's handle leaves on Windows.
+#[cfg(any(test, feature = "test-fixtures"))]
+pub mod fault {
+    use std::{cell::RefCell, path::Path};
+
+    type Hook = Box<dyn FnMut(&Path)>;
+    thread_local! {
+        static BEFORE_STAGE_REMOVAL: RefCell<Option<Hook>> = RefCell::new(None);
+    }
+
+    /// `hook` runs on this thread before every attempt to remove an emptied stage folder, until `clear`.
+    pub fn before_stage_removal_run(hook: impl FnMut(&Path) + 'static) {
+        BEFORE_STAGE_REMOVAL.with(|slot| *slot.borrow_mut() = Some(Box::new(hook)));
+    }
+
+    pub fn clear() {
+        BEFORE_STAGE_REMOVAL.with(|slot| *slot.borrow_mut() = None);
+    }
+
+    pub(super) fn before_stage_removal(stage: &Path) {
+        BEFORE_STAGE_REMOVAL.with(|slot| {
+            if let Some(hook) = slot.borrow_mut().as_mut() {
+                hook(stage);
+            }
+        });
+    }
+
+    /// The stage keeps a folder `held` in it (a real non-empty folder: os error 145 on Windows, ENOTEMPTY elsewhere)
+    /// for the first `attempts` removals, then lets it go; `u32::MAX` keeps it.
+    pub fn hold_stage(attempts: u32) {
+        let mut seen = 0u32;
+        before_stage_removal_run(move |stage| {
+            let held = stage.join("held");
+            if seen < attempts {
+                seen += 1;
+                let _ = std::fs::create_dir(&held);
+            } else {
+                let _ = std::fs::remove_dir(&held);
+            }
+        });
+    }
 }
 
 fn replace(source: &Path, target: &Path) -> io::Result<()> {
@@ -168,7 +310,8 @@ pub fn recover(root: &Path, stem: &str) -> io::Result<()> {
         }
         fs::rename(stage.join("pending.json"), stage.join("completed.json"))?;
     }
-    clean(&stage)
+    // Kiln layer (KR-FTXE): nothing is in flight now, so a stage that cannot be removed no longer stops the next change.
+    settle(root, stem, &stage)
 }
 
 pub fn begin(root: &Path, stem: &str) -> io::Result<PathBuf> {
@@ -244,7 +387,12 @@ pub fn commit(root: &Path, stem: &str) -> io::Result<()> {
         }
         return Err(error);
     }
-    clean(&stage)
+    // Kiln layer (KR-FTXE, 0.2.0-dev.32.36): the set is published and the journal says so. Its removal was the commit's
+    // error when it failed: on a player's Windows the emptied stage was not empty yet (os error 145: an antivirus still
+    // held a rollback copy), the published baseline was reported as not restored, and every asset mod of the start was
+    // dropped. What is left in the stage is finished work, which the next `recover` removes or sets aside.
+    let _ = settle(root, stem, &stage);
+    Ok(())
 }
 
 #[cfg(test)]
@@ -409,6 +557,144 @@ mod tests {
         assert!(recover(&root, "game").is_err());
         assert!(begin(&root, "../game").is_err());
         assert_eq!(fs::read(root.join("game.kfc")).unwrap(), b"old-index");
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    // Kiln layer (KR-FTXE): a player's Windows 11 failed `remove_dir` on the emptied stage with "A pasta não está
+    // vazia. (os error 145)" right after the pair was published; the restore was reported failed and every asset mod
+    // was dropped. `fault::hold_stage` keeps a real folder in the stage, so the removal fails with the OS's own error
+    // (145 on Windows, ENOTEMPTY elsewhere).
+
+    /// The OS error a stage that is not empty gives on this system, as the player's log showed it.
+    fn not_empty_error() -> io::Error {
+        let root = std::env::temp_dir().join(format!("shroudforge-not-empty-{}", uuid::Uuid::new_v4()));
+        fs::create_dir_all(root.join("held")).unwrap();
+        let error = fs::remove_dir(&root).unwrap_err();
+        fs::remove_dir_all(&root).unwrap();
+        error
+    }
+
+    fn set_aside_dirs(root: &Path) -> Vec<PathBuf> {
+        let mut dirs: Vec<_> = fs::read_dir(root)
+            .unwrap()
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|path| {
+                path.file_name()
+                    .and_then(|name| name.to_str())
+                    .is_some_and(|name| name.starts_with(".game.shroudforge-stage.stale-"))
+            })
+            .collect();
+        dirs.sort();
+        dirs
+    }
+
+    #[test]
+    fn the_condition_is_the_players_error() {
+        let error = not_empty_error();
+        assert_eq!(error.kind(), io::ErrorKind::DirectoryNotEmpty, "{error}");
+        #[cfg(windows)]
+        assert_eq!(error.raw_os_error(), Some(145), "{error}");
+        assert!(passing(&error));
+    }
+
+    #[test]
+    fn a_stage_that_is_not_empty_for_a_moment_is_removed_after_the_commit() {
+        let root = fixture();
+        let stage = begin(&root, "game").unwrap();
+        fs::write(stage.join("game.kfc"), b"new-index").unwrap();
+        fs::write(stage.join("game.kfc_resources"), b"new-data").unwrap();
+        // Another program holds what was deleted for the first three removals.
+        fault::hold_stage(3);
+        let committed = commit(&root, "game");
+        fault::clear();
+        committed.unwrap();
+        assert_eq!(fs::read(root.join("game.kfc")).unwrap(), b"new-index");
+        assert_eq!(fs::read(root.join("game.kfc_resources")).unwrap(), b"new-data");
+        assert!(!stage.exists());
+        assert!(set_aside_dirs(&root).is_empty());
+        remove_fixture(&root);
+    }
+
+    #[test]
+    fn a_published_set_stays_published_when_its_stage_cannot_be_removed() {
+        let root = fixture();
+        let stage = begin(&root, "game").unwrap();
+        fs::write(stage.join("game.kfc"), b"new-index").unwrap();
+        fs::write(stage.join("game.kfc_resources"), b"new-data").unwrap();
+        fault::hold_stage(u32::MAX);
+        let committed = commit(&root, "game");
+        fault::clear();
+        committed.expect("the removal of a finished stage is not the commit's error");
+        assert_eq!(fs::read(root.join("game.kfc")).unwrap(), b"new-index");
+        assert_eq!(fs::read(root.join("game.kfc_resources")).unwrap(), b"new-data");
+        // The stage went aside whole, so the next change has its own; nothing of the held folder was deleted.
+        assert!(!stage.exists());
+        let aside = set_aside_dirs(&root);
+        assert_eq!(aside.len(), 1, "{aside:?}");
+        assert!(aside[0].join("held").is_dir());
+        assert!(!aside[0].join("pending.json").exists());
+
+        // The next change works, and later undoes nothing of the first.
+        let stage = begin(&root, "game").unwrap();
+        fs::write(stage.join("game.kfc"), b"newer-index").unwrap();
+        commit(&root, "game").unwrap();
+        recover(&root, "game").unwrap();
+        assert_eq!(fs::read(root.join("game.kfc")).unwrap(), b"newer-index");
+        assert_eq!(fs::read(root.join("game.kfc_resources")).unwrap(), b"new-data");
+        assert_eq!(set_aside_dirs(&root), aside, "a folder that is not ShroudForge's file stays");
+
+        // Once the other program lets go, the set-aside stage goes with the next change.
+        fs::remove_dir(aside[0].join("held")).unwrap();
+        recover(&root, "game").unwrap();
+        assert!(set_aside_dirs(&root).is_empty());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_leftover_stage_of_an_interrupted_run_does_not_stop_the_next_change() {
+        let root = fixture();
+        // A run that ended after its publication: the journal says completed, the rollback copy and a folder remain.
+        let stage = directory(&root, "game");
+        fs::create_dir_all(stage.join("leftover")).unwrap();
+        fs::write(stage.join("leftover").join("keep"), b"not ShroudForge's to delete").unwrap();
+        fs::write(stage.join("completed.json"), br#"[["game.kfc",true]]"#).unwrap();
+        fs::write(stage.join("game.kfc.rollback"), b"old-index").unwrap();
+
+        let stage = begin(&root, "game").expect("a leftover stage without a change in flight is set aside");
+        assert!(stage.is_dir());
+        assert_eq!(fs::read_dir(&stage).unwrap().count(), 0, "the new stage is empty");
+        fs::write(stage.join("game.kfc"), b"new-index").unwrap();
+        commit(&root, "game").unwrap();
+        assert_eq!(fs::read(root.join("game.kfc")).unwrap(), b"new-index");
+        assert_eq!(fs::read(root.join("game.kfc_resources")).unwrap(), b"old-data");
+        let aside = set_aside_dirs(&root);
+        assert_eq!(aside.len(), 1, "{aside:?}");
+        assert_eq!(fs::read(aside[0].join("leftover").join("keep")).unwrap(), b"not ShroudForge's to delete");
+
+        // Idempotent: more recoveries change nothing.
+        recover(&root, "game").unwrap();
+        recover(&root, "game").unwrap();
+        assert_eq!(fs::read(root.join("game.kfc")).unwrap(), b"new-index");
+        assert_eq!(set_aside_dirs(&root), aside);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn a_change_in_flight_is_never_set_aside() {
+        let root = fixture();
+        let stage = begin(&root, "game").unwrap();
+        fs::write(stage.join("game.kfc"), b"new-index").unwrap();
+        prepare(&root, "game").unwrap();
+        replace(&stage.join("game.kfc"), &root.join("game.kfc")).unwrap();
+        // Its rollback copy cannot be read as a file: the change cannot be undone now, so it stays for later.
+        fs::remove_file(stage.join("game.kfc.rollback")).unwrap();
+        fs::create_dir(stage.join("game.kfc.rollback")).unwrap();
+        assert!(begin(&root, "game").is_err());
+        assert!(stage.join("pending.json").is_file());
+        assert!(set_aside_dirs(&root).is_empty());
+        assert!(set_aside(&root, "game", &stage).is_err());
+        assert!(stage.join("pending.json").is_file());
         fs::remove_dir_all(root).unwrap();
     }
 }

@@ -151,7 +151,7 @@ pub use startup::manage_asset_baseline::{
 };
 // Kiln layer: whether the working baseline may go back over the game files, and its record.
 pub use startup::manage_asset_baseline::{
-    capture_working_baseline, record_working_baseline, restore_checked,
+    capture_working_baseline, live_pair_is_baseline, record_working_baseline, restore_checked,
 };
 pub use startup::verify_working_baseline::{Baseline, check_working_baseline, doubt_words};
 pub use startup::run_startup_mods::{run, run_with_local_schema};
