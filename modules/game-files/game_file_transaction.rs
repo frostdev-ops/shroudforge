@@ -497,10 +497,21 @@ mod tests {
         let stage = begin(&root, "game").unwrap();
         fs::write(stage.join("game.kfc"), b"new-index").unwrap();
         fs::write(stage.join("game.kfc_resources"), b"new-data").unwrap();
-        // This is the same ordinary file handle retained by KFCCursor.
-        let retained = fs::File::open(root.join("game.kfc_resources")).unwrap();
+        // Kiln layer (KR-FTXE review): a handle without FILE_SHARE_DELETE. std's own `File::open` shares delete, and
+        // since std renames with POSIX semantics (Rust 1.99.1 on kiln-win1) such a handle no longer blocks the
+        // replacement, so this test failed on Windows at 6142cb43 already; a handle that denies delete still blocks it.
+        use std::os::windows::fs::OpenOptionsExt;
+        let retained = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(1 | 2) // FILE_SHARE_READ | FILE_SHARE_WRITE
+            .open(root.join("game.kfc_resources"))
+            .unwrap();
         let error = commit(&root, "game").unwrap_err();
-        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+        // ERROR_ACCESS_DENIED or ERROR_SHARING_VIOLATION, by how std renames (`replace` keeps the kind)
+        assert!(
+            matches!(error.kind(), io::ErrorKind::PermissionDenied | io::ErrorKind::ResourceBusy),
+            "{error:?}"
+        );
         assert!(error.to_string().contains("game.kfc_resources"), "{error}");
         assert_eq!(
             fs::read(root.join("game.kfc_resources")).unwrap(),
