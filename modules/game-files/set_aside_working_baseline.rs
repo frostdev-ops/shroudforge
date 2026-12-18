@@ -80,15 +80,16 @@ fn folder(path: &Path) -> io::Result<()> {
     }
 }
 
-/// `set_aside` for a game folder that has no ShroudForge installation: neither
-/// the Updater nor an installed runtime library, which is what a host that
-/// bundles the runtime leaves. `None` everywhere else: an installation keeps
-/// ShroudForge's own way, the Updater and its recycle bin, also while its
-/// Updater is missing for a moment during a self-update.
+/// `set_aside` for a game folder without ShroudForge's Updater, which is what a
+/// host that bundles the runtime leaves. `None` when the Updater is installed:
+/// that installation keeps ShroudForge's own way, the Updater and its recycle bin.
+/// Only the Updater counts, as in the loader's `run_post_install_migrations`:
+/// an installed runtime library without it (Kiln Doctor's `set-aside-loader`
+/// moves only the proxy DLL and leaves `<game>/shroudforge/shroudforge-runtime.dll`)
+/// has no Updater to ask, and refusing there failed every startup asset pass
+/// after a game update (KR-GDZD, KR-9ADC).
 pub fn set_aside_without_updater(root: &Path, stem: &str) -> Option<Result<PathBuf, String>> {
-    let installed = crate::paths::updater_executable(root).is_file()
-        || crate::paths::runtime_library(root).is_file();
-    (!installed).then(|| set_aside(root, stem))
+    (!crate::paths::updater_executable(root).is_file()).then(|| set_aside(root, stem))
 }
 
 /// Moves the working backups of `stem` (`enshrouded` or `enshrouded_server`)
@@ -404,13 +405,15 @@ mod tests {
     }
 
     #[test]
-    fn an_installed_shroudforge_keeps_its_updater_path() {
-        for program in ["shroudforge-updater.exe", "shroudforge-runtime.dll"] {
+    fn an_installed_updater_keeps_its_path() {
+        for programs in [&["shroudforge-updater.exe"][..], &["shroudforge-updater.exe", "shroudforge-runtime.dll"]] {
             let root = fixture(&[("enshrouded.kfc.bak", "header")]);
             fs::create_dir(root.join("shroudforge")).unwrap();
-            fs::write(root.join("shroudforge").join(program), "program").unwrap();
-            assert!(set_aside_without_updater(&root, "enshrouded").is_none(), "{program}");
-            assert!(root.join("enshrouded.kfc.bak").exists(), "{program}");
+            for program in programs {
+                fs::write(root.join("shroudforge").join(program), "program").unwrap();
+            }
+            assert!(set_aside_without_updater(&root, "enshrouded").is_none(), "{programs:?}");
+            assert!(root.join("enshrouded.kfc.bak").exists(), "{programs:?}");
             fs::remove_dir_all(root).unwrap();
         }
 
@@ -420,6 +423,31 @@ mod tests {
         let kept = set_aside_without_updater(&root, "enshrouded").unwrap().unwrap();
         assert_eq!(files(&kept), list(&[("enshrouded.kfc.bak", "header")]));
         assert!(!root.join("enshrouded.kfc.bak").exists());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    /// KR-GDZD, KR-9ADC: Kiln Doctor's `set-aside-loader` moves only the proxy DLL, so a runtime library stays in
+    /// `<game>/shroudforge/` without the Updater. There is no Updater to ask: the pair is set aside, not kept.
+    #[test]
+    fn a_leftover_runtime_library_without_the_updater_does_not_keep_the_outdated_pair() {
+        let root = fixture(&[
+            ("enshrouded.kfc.bak", "header"),
+            ("enshrouded.kfc_resources.bak", "resources"),
+        ]);
+        fs::create_dir(root.join("shroudforge")).unwrap();
+        fs::write(root.join("shroudforge/shroudforge-runtime.dll"), "left behind").unwrap();
+        let kept = set_aside_without_updater(&root, "enshrouded").unwrap().unwrap();
+        assert_eq!(
+            files(&kept),
+            list(&[("enshrouded.kfc.bak", "header"), ("enshrouded.kfc_resources.bak", "resources")])
+        );
+        assert!(!root.join("enshrouded.kfc.bak").exists());
+        assert!(!root.join("enshrouded.kfc_resources.bak").exists());
+        assert_eq!(
+            fs::read_to_string(root.join("shroudforge/shroudforge-runtime.dll")).unwrap(),
+            "left behind",
+            "the runtime library itself is not touched"
+        );
         fs::remove_dir_all(root).unwrap();
     }
 

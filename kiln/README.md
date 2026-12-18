@@ -14,7 +14,7 @@ C functions. With a setting, it drives the player's installed ShroudForge instea
 | `kiln/native/CMakeLists.txt` | wraps upstream's `modules/game-runtime/native` for the cross build |
 | `kiln/cmake/clang-cl-xwin.cmake` | the toolchain file (a copy of Kiln's) |
 | `kiln/sync-upstream.sh` | merges an upstream release branch, rebuilds, tests |
-| `kiln/UPSTREAM-VERSION` | the upstream release merged into `kiln` (written into `version.json`) |
+| `kiln/UPSTREAM-VERSION` | the upstream release merged into `kiln` (written into `version.json`; `build.sh` checks that it names the same release as `VERSION`, which the runtime compiles in for mods' release requirements) |
 | `kiln/UPSTREAM-PATCHES.md` | every edit to an upstream file, one line each |
 
 ## The interface Kiln drives

@@ -398,12 +398,19 @@ mod tests {
             br#"{"schemaVersion":1,"logging":{"minimumLevel":"INFO"},"modules":{}}"#,
         )
         .unwrap();
+        // Kiln layer (KR-PA47): the requirement is checked against the running runtime's release; an
+        // installation's version.json in the game folder (here an older one) does not stand for it.
         fs::write(
             shroudforge_loader_config::paths::version_file(&root),
-            br#"{"version":"1.8.1"}"#,
+            br#"{"version":"1.7.9"}"#,
         )
         .unwrap();
-        for (id, requirement) in [("mod.current", ">=1.8.1"), ("mod.future", ">=1.9.0")] {
+        let release = crate::installed_release(&root).expect("the running release is a version");
+        let future = semver::Version::new(release.major, release.minor + 1, 0);
+        for (id, requirement) in [
+            ("mod.current", format!(">={release}")),
+            ("mod.future", format!(">={future}")),
+        ] {
             let package = shroudforge_loader_config::paths::mods_dir(&root).join(id);
             fs::create_dir_all(package.join("src")).unwrap();
             fs::write(
@@ -434,7 +441,7 @@ mod tests {
         assert!(
             issue
                 .detail
-                .contains("incompatible ShroudForge 1.8.1, requires >=1.9.0"),
+                .contains(&format!("incompatible ShroudForge {release}, requires >={future}")),
             "{}",
             issue.detail
         );

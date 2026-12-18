@@ -93,13 +93,31 @@ fn outdated_working_backups_are_replaced_without_an_updater() {
     let kept = root.join("shroudforge/backups/outdated-working-baseline/enshrouded_server");
     assert_eq!(fs::read_dir(&kept).unwrap().count(), 1, "one generation is kept");
 
-    // An installation whose Updater is missing keeps ShroudForge's refusal.
-    fs::write(root.join("shroudforge/shroudforge-runtime.dll"), "installed").unwrap();
+    // KR-GDZD, KR-9ADC: a runtime library left without the Updater (Kiln Doctor's `set-aside-loader` moves only the
+    // proxy DLL) has no Updater to ask either: the next game update's pair is set aside, not refused.
+    fs::write(root.join("shroudforge/shroudforge-runtime.dll"), "left behind").unwrap();
+    for name in backups {
+        fs::write(root.join(name), "the next game version").unwrap();
+    }
+    crate::recycle_incompatible_game_asset_backups(&root, "enshrouded_server").unwrap();
+    for name in backups {
+        assert!(!root.join(name).exists(), "{name} is still in the game folder");
+    }
+    let generations: Vec<_> = fs::read_dir(&kept).unwrap().map(|entry| entry.unwrap().path()).collect();
+    assert_eq!(generations.len(), 1, "one generation is kept");
+    for name in backups {
+        assert_eq!(fs::read_to_string(generations[0].join(name)).unwrap(), "the next game version", "{name}");
+    }
+    assert!(root.join("shroudforge/shroudforge-runtime.dll").is_file(), "the runtime library is not touched");
+
+    // An installed Updater keeps ShroudForge's own path (its recycle bin): nothing is set aside here.
+    fs::write(root.join("shroudforge/shroudforge-updater.exe"), "installed").unwrap();
     for name in backups {
         fs::write(root.join(name), "the previous game version").unwrap();
     }
-    let error = crate::recycle_incompatible_game_asset_backups(&root, "enshrouded_server").unwrap_err();
-    assert!(error.contains("Updater is unavailable"), "{error}");
+    assert!(
+        shroudforge_game_assets::working_baseline::set_aside_without_updater(&root, "enshrouded_server").is_none()
+    );
     for name in backups {
         assert!(root.join(name).exists(), "{name} was moved");
     }

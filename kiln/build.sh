@@ -39,6 +39,10 @@ export SOURCE_DATE_EPOCH=${SOURCE_DATE_EPOCH:-$epoch}
 for required in kfc-parser/Cargo.toml modules/game-runtime/native/json/LICENSE.MIT modules/hotkeys/SDL/LICENSE.txt; do
   [[ -f $required ]] || { echo "missing pinned submodule content: $required" >&2; exit 1; }
 done
+# The runtime checks mods' ShroudForge release requirements against VERSION, compiled in
+# (modules/modloader/require_shroudforge_release.rs); version.json below names kiln/UPSTREAM-VERSION. One release.
+[[ $(tr -d '[:space:]' < VERSION) == "$(tr -d '[:space:]' < "$here/UPSTREAM-VERSION")" ]] || {
+  echo "VERSION and kiln/UPSTREAM-VERSION name different releases" >&2; exit 1; }
 # Kiln's build compiles no Sentry DSN into the runtime (upstream 1.8.2 reads SHROUDFORGE_SENTRY_DSN at compile time,
 # modules/logging/sentry_telemetry.rs): without one ShroudForge's diagnostics client never starts, whatever the
 # player's consent setting says.
