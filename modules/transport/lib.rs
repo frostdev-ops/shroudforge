@@ -568,19 +568,10 @@ fn unavailable() -> Status {
 
 #[cfg(windows)]
 fn symbol(name: &[u8]) -> Option<*const ()> {
-    use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
-    unsafe {
-        let module = GetModuleHandleW(
-            "dbghelp.dll\0"
-                .encode_utf16()
-                .collect::<Vec<_>>()
-                .as_ptr(),
-        );
-        if module.is_null() {
-            return None;
-        }
-        GetProcAddress(module, name.as_ptr().cast()).map(|value| value as *const ())
-    }
+    use windows_sys::Win32::System::LibraryLoader::GetProcAddress;
+    // Kiln layer: upstream's dbghelp.dll, or Kiln's kfc-runtime.dll (shroudforge_loader_config::kiln_native_runtime)
+    let module = shroudforge_loader_config::kiln_native_runtime::module()?;
+    unsafe { GetProcAddress(module, name.as_ptr().cast()).map(|value| value as *const ()) }
 }
 
 #[path = "lua/network.rs"]

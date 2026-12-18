@@ -1,5 +1,7 @@
 //! Selectable diagnostic jobs with one catalog, lifecycle and result contract.
 mod collectors;
+// Kiln layer: for the game-runtime bridge, which depends on this crate and not on the loader configuration
+pub use shroudforge_loader_config::kiln_native_runtime;
 #[path = "session/create_diagnostic_session.rs"]
 mod create_diagnostic_session;
 #[path = "status/documents.rs"]

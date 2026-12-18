@@ -9,10 +9,20 @@ using RuntimeLog = void(__cdecl*)(std::uint8_t, const wchar_t*, const char*);
 
 RuntimeLog runtime_log() noexcept {
     static const auto sink = []() noexcept -> RuntimeLog {
-        const auto runtime = GetModuleHandleW(L"dbghelp.dll");
+        // Upstream links this code into ShroudForge's dbghelp.dll, which exports the sink. Kiln layer: the module
+        // that holds this code is asked, not any module named dbghelp.dll (in a game that runs Kiln that is Windows'
+        // own); Kiln's build links it into kfc-runtime.dll and ships the Rust runtime as shroudforge-runtime.dll,
+        // which exports the sink under the Rust name (kiln/build.sh).
+        HMODULE own{};
+        if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                reinterpret_cast<LPCWSTR>(&runtime_log), &own)) {
+            if (const auto log = GetProcAddress(own, "ShroudforgeGameProfileDiscoveryLog"))
+                return reinterpret_cast<RuntimeLog>(log);
+        }
+        const auto runtime = GetModuleHandleW(L"shroudforge-runtime.dll");
         if (!runtime) return nullptr;
         return reinterpret_cast<RuntimeLog>(GetProcAddress(
-            runtime, "ShroudforgeGameProfileDiscoveryLog"));
+            runtime, "shroudforge_game_profile_discovery_log"));
     }();
     return sink;
 }

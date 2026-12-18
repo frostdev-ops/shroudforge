@@ -13,6 +13,9 @@ mod migrate_module_target_visibility;
 mod migrate_wiki_refresh_interval;
 #[path = "resolve_installation_paths.rs"]
 pub mod paths;
+// Kiln layer: the module that holds the native runtime (upstream's dbghelp.dll, or Kiln's kfc-runtime.dll)
+#[path = "kiln_native_runtime_module.rs"]
+pub mod kiln_native_runtime;
 mod publish_modloader_client_pid;
 mod publish_window_visibility;
 mod read_document;

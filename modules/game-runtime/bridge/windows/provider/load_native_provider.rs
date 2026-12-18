@@ -7,7 +7,6 @@ use std::{
 
 #[link(name = "kernel32")]
 unsafe extern "system" {
-    fn GetModuleHandleW(name: *const u16) -> *mut c_void;
     fn GetProcAddress(module: *mut c_void, name: *const c_char) -> *const c_void;
 }
 
@@ -20,8 +19,9 @@ pub(in crate::windows) fn provider() -> Option<&'static Provider> {
     }
     let loaded = unsafe {
         (|| -> Result<Provider, String> {
-            let module_name: Vec<u16> = "dbghelp.dll\0".encode_utf16().collect();
-            let module = GetModuleHandleW(module_name.as_ptr());
+            // Kiln layer: upstream's dbghelp.dll, or Kiln's kfc-runtime.dll (loader-config's kiln_native_runtime)
+            let module = shroudforge_runtime_diagnostics::kiln_native_runtime::module()
+                .unwrap_or(std::ptr::null_mut());
             if module.is_null() {
                 Err("provider-module-not-loaded".to_string())
             } else {
@@ -248,11 +248,8 @@ pub(in crate::windows) fn provider() -> Option<&'static Provider> {
 
 pub(in crate::windows) fn observed_abi() -> Option<u32> {
     unsafe {
-        let module_name: Vec<u16> = "dbghelp.dll\0".encode_utf16().collect();
-        let module = GetModuleHandleW(module_name.as_ptr());
-        if module.is_null() {
-            return None;
-        }
+        // Kiln layer: upstream's dbghelp.dll, or Kiln's kfc-runtime.dll (loader-config's kiln_native_runtime)
+        let module = shroudforge_runtime_diagnostics::kiln_native_runtime::module()?;
         let pointer = GetProcAddress(module, c"KfcRuntimeAbi".as_ptr());
         if pointer.is_null() {
             return None;
