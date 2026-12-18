@@ -1,6 +1,7 @@
 # Kiln layer (MIT; frostdev-ops/shroudforge branch `kiln`): builds ShroudForge's native runtime kfc-runtime.dll from
 # the untouched upstream tree with clang-cl/lld-link (cross from Linux, ../cmake/clang-cl-xwin.cmake).
 #   cmake -S kiln/native -B <dir> -G Ninja -DCMAKE_TOOLCHAIN_FILE=kiln/cmake/clang-cl-xwin.cmake -DCMAKE_BUILD_TYPE=Release
+#   cmake --build <dir> --target kfc-runtime-dll        -> <dir>/bin/kfc-runtime.dll
 cmake_minimum_required(VERSION 3.24)
 project(shroudforge_kiln_native LANGUAGES C CXX)
 
@@ -15,11 +16,29 @@ if(EXISTS "${_kiln_rc}")
     file(WRITE "${_kiln_rc}" "${_kiln_rc_text}")
 endif()
 
+# kfc-runtime.dll (Kiln 0.2.0-dev.33.18, upstream 1.8.5). Upstream links the native runtime into ShroudForge's one entry
+# DLL, dbghelp.dll (modules/entrypoints/windows-bootstrap): `kfc-runtime` is an OBJECT library there, compiled with
+# KFC_RUNTIME_DEF_EXPORTS so that a generated .def exports its functions instead of __declspec(dllexport). Kiln ships
+# the native runtime as its own DLL beside shroudforge-runtime.dll (kiln-shroudforge.dll loads both by full path), so
+# the objects are compiled with KFC_RUNTIME_BUILD alone (abi/runtime_api.h: every KFC_RUNTIME_API function is
+# __declspec(dllexport), as up to 1.8.4, KfcRuntimeSetHost included) and linked into kfc-runtime.dll here.
+get_target_property(_kiln_definitions kfc-runtime COMPILE_DEFINITIONS)
+list(REMOVE_ITEM _kiln_definitions KFC_RUNTIME_DEF_EXPORTS)
+set_property(TARGET kfc-runtime PROPERTY COMPILE_DEFINITIONS "${_kiln_definitions}")
+add_library(kfc-runtime-dll SHARED $<TARGET_OBJECTS:kfc-runtime>)
+target_link_libraries(kfc-runtime-dll PRIVATE bcrypt Zydis shroudforge-game-profile-discovery)
+set_property(TARGET kfc-runtime-dll PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+set_target_properties(kfc-runtime-dll PROPERTIES OUTPUT_NAME kfc-runtime RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+foreach(_kiln_configuration DEBUG RELEASE RELWITHDEBINFO MINSIZEREL)
+    set_target_properties(kfc-runtime-dll PROPERTIES
+        RUNTIME_OUTPUT_DIRECTORY_${_kiln_configuration} "${CMAKE_BINARY_DIR}/bin")
+endforeach()
+
 # Kiln's standalone cross build must not expose absolute build/source paths or wall-clock PE timestamps.
 get_filename_component(_kiln_root "${CMAKE_CURRENT_SOURCE_DIR}/../.." ABSOLUTE)
 target_compile_options(kfc-runtime PRIVATE "/clang:-ffile-prefix-map=${_kiln_root}=/shroudforge"
     "/clang:-ffile-prefix-map=${CMAKE_BINARY_DIR}=/build/shroudforge")
-target_link_options(kfc-runtime PRIVATE /Brepro /pdbaltpath:%_PDB%)
+target_link_options(kfc-runtime-dll PRIVATE /Brepro /pdbaltpath:%_PDB%)
 
 # Host interface of the engine-hook installer (abi/runtime_host.h): a Wine test with a stand-in game and a fake host.
 #   cmake --build <dir> --target kfc-runtime-test-engine-hooks && wine <dir>/bin/kfc-runtime-test-engine-hooks.exe

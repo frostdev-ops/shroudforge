@@ -2,8 +2,10 @@
 # Kiln layer (MIT): builds ShroudForge's runtime from this fork for Kiln's bundle, cross from Linux.
 #   kiln/build.sh [OUT]        OUT default kiln/out (gitignored)
 # Produces OUT/shroudforge/ (installed by Kiln as <game>/kiln/plugins/shroudforge/):
-#   shroudforge-runtime.dll   SF's runtime (crate shroudforge-modloader, cdylib; links kfc-parser: GPL-3)
-#   kfc-runtime.dll           SF's native runtime (C++, MIT)
+#   shroudforge-runtime.dll   SF's runtime (crate shroudforge-modloader built as a cdylib; links kfc-parser: GPL-3)
+#   kfc-runtime.dll           SF's native runtime (C++, MIT; kiln/native's kfc-runtime-dll)
+# Since upstream 1.8.5 ShroudForge links both into its one entry DLL, dbghelp.dll (the crate is a staticlib there and
+# kfc-runtime an OBJECT library). Kiln loads the two by full path from its own folder, so they are built as DLLs here.
 #   profiles/enshrouded/{client,server}/*.json   game-build profiles (data)
 #   mods/<id>/                SF's bundled mods, only when the fork holds any (upstream 1.8.2 bundles none, f4998b07)
 #   version.json              {"version": <kiln/UPSTREAM-VERSION>, "build": "kiln.<commit>"}
@@ -60,9 +62,10 @@ export CARGO_ENCODED_RUSTFLAGS=$CARGO_ENCODED_RUSTFLAGS$'\x1f'"--remap-path-pref
 # 1. SF's web UI (embedded with include_str! into the runtime)
 (cd modules/modloader/ui && nice -n "$nice" npm ci --no-audit --no-fund >/dev/null && nice -n "$nice" npm run build >/dev/null)
 
-# 2. shroudforge-runtime.dll (SHROUDFORGE_NO_APP_ICON: winres cannot run rc.exe on Linux; the DLL needs no icon)
-SHROUDFORGE_NO_APP_ICON=1 nice -n "$nice" cargo xwin build --release --locked -p shroudforge-modloader --lib \
-  --target x86_64-pc-windows-msvc
+# 2. shroudforge-runtime.dll (SHROUDFORGE_NO_APP_ICON: winres cannot run rc.exe on Linux; the DLL needs no icon). The
+# crate's own types are rlib + staticlib since upstream 1.8.5; `rustc --crate-type cdylib` builds the DLL instead.
+SHROUDFORGE_NO_APP_ICON=1 nice -n "$nice" cargo xwin rustc --release --locked -p shroudforge-modloader --lib \
+  --crate-type cdylib --target x86_64-pc-windows-msvc
 dll=$CARGO_TARGET_DIR/x86_64-pc-windows-msvc/release/shroudforge_modloader.dll
 [[ -f $dll ]] || { echo "shroudforge_modloader.dll not built" >&2; exit 1; }
 # The functions kiln-shroudforge.dll looks up must be in the export table (the host key feed lives in a dependency
@@ -79,7 +82,14 @@ done
 nb=$out/native
 nice -n "$nice" cmake -S "$here/native" -B "$nb" -G Ninja -DCMAKE_TOOLCHAIN_FILE="$here/cmake/clang-cl-xwin.cmake" \
   -DCMAKE_BUILD_TYPE=Release -Wno-dev >/dev/null
-nice -n "$nice" cmake --build "$nb" --target kfc-runtime >/dev/null
+nice -n "$nice" cmake --build "$nb" --target kfc-runtime-dll >/dev/null
+# The functions kiln-shroudforge.dll looks up (KfcRuntimeSetHost: the host table, kiln/README.md) and the runtime's own
+# lookups (runtime_api.h) must be in the export table: upstream's build exports them through its dbghelp .def instead.
+native_exports=$(llvm-readobj --coff-exports "$nb/bin/kfc-runtime.dll")
+for sym in KfcRuntimeAbi KfcRuntimeInitialize KfcRuntimeTick KfcRuntimeShutdown KfcRuntimeStatus KfcRuntimeSetHost \
+    KfcRuntimeEcsConfigure KfcRuntimeDiagnostics; do
+  grep -qx "  Name: $sym" <<<"$native_exports" || { echo "kfc-runtime.dll does not export $sym" >&2; exit 1; }
+done
 
 # 4. stage
 stage=$(mktemp -d "$out/.shroudforge.XXXXXX")
