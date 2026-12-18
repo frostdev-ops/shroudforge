@@ -186,6 +186,27 @@ seal stays), and an Updater older than 1.7.4 knows no such request, so the pass 
 updated or its Updater removed. Tests: `cargo test -p shroudforge-game-assets` (host, also under Wine)
 and `outdated_working_backups_are_replaced_without_an_updater` in `shroudforge-modloader` (Wine).
 
+## An Updater with post-install steps to run (1.8.5, dev.33.18)
+
+Every request to ShroudForge's Updater first runs the post-install steps of the release it installed, when its queue
+does not name that release as done (`maintenance_jobs::run_after_install`). Since 1.8.5 one of them,
+`migration.legacy-shroudforge-dlls` (it runs after every install), waits until no Enshrouded process of the game folder
+runs and then moves `winmm.dll`, `dinput8.dll`, `shroudforge/shroudforge-runtime.dll` and `shroudforge/kfc-runtime.dll`
+to ShroudForge's recycle bin when one of its two latest update records lists them, by name. Asked from inside the game,
+the start would wait for the Updater and the Updater for the game; once the game was ended, Kiln's `dinput8.dll` could go.
+The Updater runs those steps right after an install and first thing when it is opened, so they are pending at a game
+start only when that failed or was put off.
+
+While they are pending (`shroudforge_loader_config::kiln_updater::pending`: the Updater is installed, state.json's
+`updates` names an installed release as the Updater's `read_install_receipt` reads it, and `update-queue.json`'s
+`lastAfterInstall` names another or none), the runtime's start does not ask the Updater:
+`run_post_install_migrations` runs the hosted migration instead and logs a warning that says to open the Updater once
+with the game closed; the config controller is not started; the outdated working backups after a game update are set
+aside as without an Updater (`set_aside_without_updater`). Without an Updater, or with its queue naming the installed
+release, nothing changes. Tests: `kiln_updater_after_install_tests` (loader-config, host),
+`an_updater_with_post_install_steps_to_run_is_not_asked` (game-assets, host) and
+`an_updater_with_post_install_steps_to_run_is_not_asked_from_inside_the_game` (modloader, Wine).
+
 ## A working baseline that is not the source of the game files (dev.30.7)
 
 Before every startup pass ShroudForge copies `<stem>.kfc.bak` and `<stem>.kfc_resources.bak` over the game files. It

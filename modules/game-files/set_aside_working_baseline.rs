@@ -88,9 +88,13 @@ fn folder(path: &Path) -> io::Result<()> {
 /// moves only the proxy DLLs next to the game and leaves
 /// `<game>/shroudforge/shroudforge-runtime.dll`) has no Updater to ask, and
 /// refusing there failed every startup asset pass after a game update
-/// (KR-GDZD, KR-9ADC).
+/// (KR-GDZD, KR-9ADC). An installed Updater whose post-install steps are still
+/// to run is not asked either (`shroudforge_loader_config::kiln_updater`: it
+/// would run them first, and since 1.8.5 they wait for the game to close).
 pub fn set_aside_without_updater(root: &Path, stem: &str) -> Option<Result<PathBuf, String>> {
-    (!crate::paths::updater_executable(root).is_file()).then(|| set_aside(root, stem))
+    (!crate::paths::updater_executable(root).is_file()
+        || shroudforge_loader_config::kiln_updater::pending(root).is_some())
+    .then(|| set_aside(root, stem))
 }
 
 /// Moves the working backups of `stem` (`enshrouded` or `enshrouded_server`)
@@ -424,6 +428,40 @@ mod tests {
         let kept = set_aside_without_updater(&root, "enshrouded").unwrap().unwrap();
         assert_eq!(files(&kept), list(&[("enshrouded.kfc.bak", "header")]));
         assert!(!root.join("enshrouded.kfc.bak").exists());
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    /// Kiln 0.2.0-dev.33.18: an installed Updater whose post-install steps are still to run is not asked (it would run
+    /// them first; since ShroudForge 1.8.5 they wait for the game to close and can move dinput8.dll away). The pair is
+    /// set aside here, as without an Updater; once the Updater's queue names the installed release, its path is back.
+    #[test]
+    fn an_updater_with_post_install_steps_to_run_is_not_asked() {
+        let root = fixture(&[("enshrouded.kfc.bak", "header")]);
+        fs::create_dir_all(root.join("shroudforge/updates")).unwrap();
+        fs::write(root.join("shroudforge/shroudforge-updater.exe"), "program").unwrap();
+        let release = r#"{"version":"1.8.5","build":"49872768295","installedAt":1766000000}"#;
+        fs::write(
+            root.join("shroudforge/state.json"),
+            r#"{"schemaVersion":1,"updates":{"status":"installed","version":"1.8.5","build":"49872768295","installedAt":1766000000}}"#,
+        )
+        .unwrap();
+        fs::write(
+            root.join("shroudforge/updates/update-queue.json"),
+            r#"{"schemaVersion":1,"items":[],"run":null,"lastAfterInstall":{"version":"1.8.4","build":"48349379134","installedAt":1765000000}}"#,
+        )
+        .unwrap();
+        let kept = set_aside_without_updater(&root, "enshrouded").unwrap().unwrap();
+        assert_eq!(files(&kept), list(&[("enshrouded.kfc.bak", "header")]));
+        assert!(!root.join("enshrouded.kfc.bak").exists());
+
+        fs::write(root.join("enshrouded.kfc.bak"), "header").unwrap();
+        fs::write(
+            root.join("shroudforge/updates/update-queue.json"),
+            format!(r#"{{"schemaVersion":1,"items":[],"run":null,"lastAfterInstall":{release}}}"#),
+        )
+        .unwrap();
+        assert!(set_aside_without_updater(&root, "enshrouded").is_none());
+        assert!(root.join("enshrouded.kfc.bak").exists());
         fs::remove_dir_all(root).unwrap();
     }
 

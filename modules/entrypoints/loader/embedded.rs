@@ -44,6 +44,17 @@ pub fn run_post_install_migrations(root: &Path) -> Result<(), String> {
     if !executable.is_file() {
         return run_hosted_migrations(root);
     }
+    // Kiln layer: an Updater whose post-install steps are still to run is not asked from inside the game
+    // (loader-config's kiln_updater): since 1.8.5 they wait for the game to close, the game that asks among them, and
+    // can move dinput8.dll, Kiln's loader, to ShroudForge's recycle bin. The Updater runs them when it is next opened.
+    if let Some(release) = shroudforge_loader_config::kiln_updater::pending(root) {
+        let _ = shroudforge_logging::append(root, 'W', "updater", &format!(
+            "ShroudForge's Updater has not finished installing ShroudForge {release}. Its post-install steps are not \
+             run from inside the game: since ShroudForge 1.8.5 they wait for the game to close and can move \
+             dinput8.dll (Kiln's loader) out of the game folder. Open ShroudForge's Updater once with the game closed \
+             to finish them; this start goes on without the Updater"));
+        return run_hosted_migrations(root);
+    }
     let request = serde_json::to_vec(&serde_json::json!({
         "command": "run-post-install-maintenance"
     }))
@@ -125,12 +136,14 @@ pub(crate) fn recycle_incompatible_game_asset_backups(
     // Kiln layer: a runtime that a host bundles has no Updater. The outdated
     // pair is then set aside in ShroudForge's backups folder instead (on every
     // platform: the game is a Windows program, and its tests run on Linux too).
+    // So it is while an installed Updater's post-install steps are still to run
+    // (loader-config's kiln_updater: none are asked from inside the game).
     if let Some(result) =
         shroudforge_game_assets::working_baseline::set_aside_without_updater(root, target)
     {
         let folder = result?;
         tracing::warn!(target: "shroudforge::startup", target = target, folder = %folder.display(),
-            "No ShroudForge Updater is installed: the outdated working asset backups were set aside in ShroudForge's backups folder, not in the recycle bin");
+            "No ShroudForge Updater to ask (none is installed, or its post-install steps are still to run): the outdated working asset backups were set aside in ShroudForge's backups folder, not in the recycle bin");
         return Ok(());
     }
     #[cfg(windows)]
@@ -503,8 +516,13 @@ pub unsafe extern "C" fn shroudforge_prepare_startup(game: *const u16) -> bool {
             }
         };
         let startup_result = pregame::run_startup(&game);
+        // Kiln layer: nor is the Updater's controller started while its post-install steps are still to run
+        // (loader-config's kiln_updater; `run_post_install_migrations` above said so)
         #[cfg(any(windows, target_os = "linux"))]
-        if migrations_ready && let Err(error) = start_updater_controller::start(&game) {
+        if migrations_ready
+            && shroudforge_loader_config::kiln_updater::pending(&game).is_none()
+            && let Err(error) = start_updater_controller::start(&game)
+        {
             let _ = shroudforge_logging::append(
                 &game,
                 'E',

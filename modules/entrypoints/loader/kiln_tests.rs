@@ -123,3 +123,44 @@ fn outdated_working_backups_are_replaced_without_an_updater() {
     }
     fs::remove_dir_all(root).unwrap();
 }
+
+/// Kiln 0.2.0-dev.33.18: an installed Updater whose post-install steps are still to run is not asked from inside the
+/// game (loader-config's kiln_updater: since ShroudForge 1.8.5 those steps wait for the game to close, the game that
+/// asks among them, and can move dinput8.dll, Kiln's loader, out of the game folder). The start runs the hosted
+/// migration instead and says why in ShroudForge's log; once the Updater's queue names the installed release, the
+/// Updater is asked again.
+#[test]
+fn an_updater_with_post_install_steps_to_run_is_not_asked_from_inside_the_game() {
+    let root = scratch();
+    fs::create_dir_all(root.join("shroudforge/updates")).unwrap();
+    // not a program: a start that asks it fails to start it, so asking shows
+    fs::write(root.join("shroudforge/shroudforge-updater.exe"), "not a program").unwrap();
+    fs::write(
+        root.join("shroudforge/state.json"),
+        r#"{"schemaVersion":1,"updates":{"status":"installed","version":"1.8.5","build":"49872768295","installedAt":1766000000}}"#,
+    )
+    .unwrap();
+    fs::write(
+        root.join("shroudforge/updates/update-queue.json"),
+        r#"{"schemaVersion":1,"items":[],"run":null,"lastAfterInstall":{"version":"1.8.4","build":"48349379134","installedAt":1765000000}}"#,
+    )
+    .unwrap();
+    crate::run_post_install_migrations(&root).unwrap();
+    let log = fs::read_to_string(shroudforge_loader_config::paths::current_log(&root)).unwrap_or_default();
+    assert!(
+        log.contains("ShroudForge's Updater has not finished installing ShroudForge 1.8.5 build 49872768295")
+            && log.contains("Open ShroudForge's Updater once with the game closed"),
+        "{log}"
+    );
+    assert!(!log.contains("post-install migration failed"), "{log}");
+
+    // done: the queue names the installed release, and the Updater is asked (here it cannot start)
+    fs::write(
+        root.join("shroudforge/updates/update-queue.json"),
+        r#"{"schemaVersion":1,"items":[],"run":null,"lastAfterInstall":{"version":"1.8.5","build":"49872768295","installedAt":1766000000}}"#,
+    )
+    .unwrap();
+    let error = crate::run_post_install_migrations(&root).unwrap_err();
+    assert!(error.contains("could not start the installed updater"), "{error}");
+    fs::remove_dir_all(root).unwrap();
+}
