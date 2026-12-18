@@ -80,6 +80,11 @@ done
 
 # 3. kfc-runtime.dll
 nb=$out/native
+# OUT is often built again from another checkout or source export (a release's, a runner slot's); CMake refuses a build
+# folder that was made from other sources, so that one is started again.
+if [[ -f $nb/CMakeCache.txt ]] && ! grep -qxF "CMAKE_HOME_DIRECTORY:INTERNAL=$here/native" "$nb/CMakeCache.txt"; then
+  rm -rf -- "$nb"
+fi
 nice -n "$nice" cmake -S "$here/native" -B "$nb" -G Ninja -DCMAKE_TOOLCHAIN_FILE="$here/cmake/clang-cl-xwin.cmake" \
   -DCMAKE_BUILD_TYPE=Release -Wno-dev >/dev/null
 nice -n "$nice" cmake --build "$nb" --target kfc-runtime-dll >/dev/null
