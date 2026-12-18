@@ -20,6 +20,35 @@ pub fn initialize_runtime(executable: &Path) -> Result<(), String> {
     }
 }
 
+/// Kiln layer (Kiln 0.2.0-dev.33.18, after 33.17's error 740 lane): the `__COMPAT_LAYER` value the keyboard helper
+/// (`shroudforge.exe --keyboard-input`) starts with. When Windows is set to run `shroudforge.exe` as administrator (the
+/// "Run this program as an administrator" box: a RUNASADMIN word in its `AppCompatFlags\Layers` value under HKCU or
+/// HKLM) or its manifest asks for it, while the game runs without, CreateProcess answers ERROR_ELEVATION_REQUIRED (740)
+/// and mod shortcuts never fire ("Could not start isolated SDL input: The requested operation requires elevation. (os
+/// error 740)", a player's report on Kiln 0.2.0-dev.33.16). The layer RunAsInvoker in the child's environment makes
+/// Windows start it with the rights of the process that starts it, as cmd's `set __COMPAT_LAYER=RunAsInvoker` does
+/// (proved on Windows 11 26300 for both registry layers and a requireAdministrator manifest; Kiln's
+/// dev33/out/b3317-sf-elevation/REPORT.md). The helper needs no administrator rights: the game has none either.
+///
+/// The value: RunAsInvoker first, then the layers of `current` (the game's own value, which the helper inherits anyway)
+/// without the two that ask Windows for administrator rights (RunAsAdmin, RunAsHighest) and without a second
+/// RunAsInvoker; names compared without case. The same rule as Kiln's own helpers (kiln-shroudforge `elevation.h`).
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(crate) fn invoker_compat_layers(current: Option<&std::ffi::OsStr>) -> String {
+    let mut layers = String::from("RunAsInvoker");
+    let current = current.map(|value| value.to_string_lossy()).unwrap_or_default();
+    for word in current.split([' ', '\t']).filter(|word| !word.is_empty()) {
+        if !["RunAsAdmin", "RunAsHighest", "RunAsInvoker"]
+            .iter()
+            .any(|elevating| word.eq_ignore_ascii_case(elevating))
+        {
+            layers.push(' ');
+            layers.push_str(word);
+        }
+    }
+    layers
+}
+
 pub fn run_input_process(parent_pid: u32) -> Result<(), String> {
     #[cfg(windows)]
     return windows::run_input_process(parent_pid);
@@ -419,6 +448,11 @@ mod windows {
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
+            // Kiln layer: start with the game's own rights instead of failing with error 740 (invoker_compat_layers)
+            .env(
+                "__COMPAT_LAYER",
+                super::invoker_compat_layers(std::env::var_os("__COMPAT_LAYER").as_deref()),
+            )
             .creation_flags(0x0800_0000)
             .spawn()
             .map_err(|error| format!("Could not start isolated SDL input: {error}"))?;
@@ -911,5 +945,28 @@ mod modifier_tests {
         assert_eq!(parse_modifiers("Shift+Meta"), Ok(12));
         assert!(parse_modifiers("Alt+Alt").is_err());
         assert!(parse_modifiers("Hyper").is_err());
+    }
+}
+
+#[cfg(test)]
+mod kiln_compat_layer_tests {
+    use super::invoker_compat_layers;
+    use std::ffi::OsStr;
+
+    #[test]
+    fn the_keyboard_helper_runs_as_invoker_without_the_layers_that_ask_for_administrator_rights() {
+        assert_eq!(invoker_compat_layers(None), "RunAsInvoker");
+        assert_eq!(invoker_compat_layers(Some(OsStr::new(""))), "RunAsInvoker");
+        assert_eq!(invoker_compat_layers(Some(OsStr::new("RunAsAdmin"))), "RunAsInvoker");
+        assert_eq!(
+            invoker_compat_layers(Some(OsStr::new("HighDpiAware RUNASADMIN  Win8RTM"))),
+            "RunAsInvoker HighDpiAware Win8RTM",
+            "other layers stay, in their order; names compared without case"
+        );
+        assert_eq!(
+            invoker_compat_layers(Some(OsStr::new("runashighest\tRunAsInvoker DisableThemes"))),
+            "RunAsInvoker DisableThemes",
+            "RunAsHighest goes too, and RunAsInvoker is named once"
+        );
     }
 }
