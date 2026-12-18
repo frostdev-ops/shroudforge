@@ -11,7 +11,7 @@ C functions. With a setting, it drives the player's installed ShroudForge instea
 | Path | What |
 |---|---|
 | `kiln/build.sh [OUT]` | builds the SF web UI (vite), `shroudforge-runtime.dll` (`cargo xwin`, crate `shroudforge-modloader`), and `kfc-runtime.dll` (CMake with clang-cl); stages `OUT/shroudforge/` with the profiles, the bundled mods (none since upstream 1.8.2), `version.json`, licences, `NOTICE.txt` and `SOURCE.txt` |
-| `kiln/native/CMakeLists.txt` | wraps upstream's `modules/game-runtime/native` for the cross build |
+| `kiln/native/CMakeLists.txt` | wraps upstream's `modules/game-runtime/native` for the cross build; since 1.8.5 upstream builds `kfc-runtime` as an object library for its one `dbghelp.dll`, so this file links those objects into Kiln's own `kfc-runtime.dll` (target `kfc-runtime-dll`, exports from `KFC_RUNTIME_API`, not upstream's `.def`) |
 | `kiln/cmake/clang-cl-xwin.cmake` | the toolchain file (a copy of Kiln's) |
 | `kiln/sync-upstream.sh` | merges an upstream release branch, rebuilds, tests |
 | `kiln/UPSTREAM-VERSION` | the upstream release merged into `kiln` (written into `version.json`; `build.sh` checks that it names the same MAJOR.MINOR.PATCH release as `VERSION`, which the runtime compiles in for mods' release requirements) |
@@ -23,8 +23,17 @@ C functions. With a setting, it drives the player's installed ShroudForge instea
 `shroudforge_create(root) -> handle`, `shroudforge_update(handle, double dt) -> bool`, `shroudforge_destroy(handle)`.
 `kfc-runtime.dll`: `KfcRuntimeAbi`, `KfcRuntimeInitialize`, `KfcRuntimeTick`, `KfcRuntimeShutdown`,
 `KfcRuntimeStatus` (`modules/game-runtime/native/abi/runtime_api.h`, ABI 12). These are the functions ShroudForge's own
-`winmm.dll` bootstrap calls. If upstream changes them, `kiln-shroudforge` (in Kiln) must follow, and
-`sync-upstream.sh` fails loudly.
+bootstrap calls (in `winmm.dll` up to 1.8.4, inside its one `dbghelp.dll` since 1.8.5). If upstream changes them,
+`kiln-shroudforge` (in Kiln) must follow, and `sync-upstream.sh` fails loudly.
+
+Since 1.8.5 upstream ships one entry DLL, `dbghelp.dll`: the dbghelp proxy, the bootstrap, the Rust runtime (now a
+static library) and the native runtime (an object library), with its exports from a generated `.def`. Kiln keeps the two
+DLLs above: `kiln/build.sh` builds `shroudforge-modloader` as a `cdylib` with `cargo xwin rustc --crate-type cdylib`
+and `kfc-runtime.dll` from the object library (`kiln/native/CMakeLists.txt`), then checks both export tables. Upstream's
+Rust code looked for the native runtime in `dbghelp.dll` by name, which in a game that runs Kiln is Windows' own; the
+Kiln layer's `shroudforge_loader_config::kiln_native_runtime::module()` answers the module that exports `KfcRuntimeAbi`
+(upstream's own entry DLL, else Kiln's `kfc-runtime.dll`). An installed upstream ShroudForge 1.8.5 or newer cannot be
+driven by Kiln: its runtime lives in its `dbghelp.dll` (Kiln's `contract.h` `runtime_in_dbghelp`).
 
 ## Engine hooks through the host (dev.21)
 
@@ -136,6 +145,12 @@ neither the helper process nor SDL input. Calls run one at a time, from any thre
 of upstream unchanged. `kiln/build.sh` fails when the built DLL lacks one of these exports; `kiln/check-contract.py`
 compares the Rust definitions with the header. Tests: `cargo xwin test -p shroudforge-hotkeys --target
 x86_64-pc-windows-msvc` with Wine as the runner (no game, no window).
+
+When the helper does start (an installed ShroudForge's `shroudforge.exe`, no host feed), it starts with the game's own
+rights: `__COMPAT_LAYER` is `RunAsInvoker` plus the inherited layers other than `RunAsAdmin`, `RunAsHighest` and
+`RunAsInvoker` (`invoker_compat_layers`, Kiln 0.2.0-dev.33.18). A `shroudforge.exe` marked "Run this program as an
+administrator" failed with error 740 from a game that runs without those rights, and every keybind read "not held".
+Test: `kiln_compat_layer_tests` (host).
 
 ## Game updates without the Updater (dev.24)
 
@@ -467,6 +482,16 @@ Resolve conflicts on upstream's side unless the file is in `UPSTREAM-PATCHES.md`
 Trial on 2026-11-07: merging `upstream/1.8.0` into `kiln` (1.7.9) went through with no conflicts, 205 files changed.
 The four runtime exports, `KFC_RUNTIME_ABI_VERSION` 12, the kfc-parser submodule and `build_windows_app_icon.rs` are
 unchanged in 1.8.0. `kiln` stays on 1.7.9 until the user asks for 1.8.
+
+1.8.5 (Kiln 0.2.0-dev.33.18): `v1.8.5-build.49872768295` (`c914d54f`, upstream's latest release; `1.8.6` and `1.9.0`
+had only dev builds) merged into `kiln` at `b201e058`. The only conflicts were three profiles
+(`server/27054986.json`, `client/27093864.json`, `server/27094742.json`): every value equal, upstream's notes taken; all
+profiles are now upstream's byte for byte, Kiln's 27054986 port among them (upstream 1.8.4 took its values). The
+kfc-parser pin moved to `d9341220` (only the dbghelp proxy and `mod-loader-bridge`, the Updater's, neither linked into
+Kiln's DLLs). The runtime ABI (12), the four bootstrap exports and the helper arguments are unchanged; 1.8.5 adds
+`DirectInputChain::Install` to its own bootstrap only, and looks for the DirectInput chain host
+(`ShroudforgeSetDinput8Provider`) in the game folder's `dbghelp.dll` instead of `dinput8.dll` (Kiln's `dinput8.dll`
+never exported it, so DirectInput-mode native DLLs of ShroudForge packages did not load under Kiln before either).
 
 ## Licences
 
