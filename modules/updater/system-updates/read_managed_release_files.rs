@@ -47,10 +47,24 @@ pub(crate) fn obsolete_managed_paths(
         let mod_relative = mod_relative_path(relative);
         let obsolete_mod = mod_relative.is_some();
         let obsolete_updater = relative.eq_ignore_ascii_case("shroudforge/shroudforge-updater.exe");
-        if (!obsolete_mod && !obsolete_updater)
-            || current
-                .iter()
-                .any(|path| path.eq_ignore_ascii_case(relative))
+        // These were managed root proxy aliases in older ShroudForge releases.
+        // Remove them only when the installed manifest proves ShroudForge owned them.
+        let obsolete_bootstrap_alias = ["winmm.dll", "dinput8.dll"]
+            .iter()
+            .any(|path| relative.eq_ignore_ascii_case(path));
+        // These runtime libraries are now statically linked into dbghelp.dll.
+        // Remove them only when the installed manifest proves ShroudForge owned them.
+        let obsolete_runtime_component = [
+            "shroudforge/shroudforge-runtime.dll",
+            "shroudforge/kfc-runtime.dll",
+        ]
+        .iter()
+        .any(|path| relative.eq_ignore_ascii_case(path));
+        if (!obsolete_mod
+            && !obsolete_updater
+            && !obsolete_bootstrap_alias
+            && !obsolete_runtime_component)
+            || current.iter().any(|path| path.eq_ignore_ascii_case(relative))
         {
             continue;
         }

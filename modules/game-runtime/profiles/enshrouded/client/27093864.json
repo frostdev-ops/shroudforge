@@ -124,7 +124,8 @@
       "ECS component writes require original authority and Scene gates, exact membership and snapshot checks, and zero A/B tracking bits. Structural validation does not prove gameplay effect.",
       "Registered destroy resolves its callback by the original full name and validates its exact queue effect. Completion requires confirmed entity absence in the same session. No fixed operation dispatch RVA is admitted.",
       "One Lua destroy of the user-designated test chest completed in PID 31676 with confirmed entity absence in the same session 5 and visual user confirmation. Save-reload persistence was not tested. Spawn, exact terrain writing and native Undo remain unavailable.",
-      "Attribute command interpreter semantics were revalidated against fresh KFC4 resources for build 26082781 with 2,112 isolated original-engine vectors. In-game effects remain subject to live verification."
+      "Attribute command interpreter semantics were revalidated against fresh KFC4 resources for build 26082781 with 2,112 isolated original-engine vectors. In-game effects remain subject to live verification.",
+      "Build 27093864 was ported from build 27063612 by static analysis of both exact executables. The game-profile-discovery rebase proved 159 fields from 26,519 reciprocal-unique procedures; ecsReadLayout.clientSceneOwnerOffset (the Scene load before each ready-entry query), entityCommandQueueLayout.activeTrackingContextsOffset (its unchanged lock dec consumer) and resourceLayout.map.valueCountOffset (the unchanged KFC4 header) were completed from the same original code and data and are unchanged. No offset changed and 19 RVAs moved. No client has been run with this profile."
     ],
     "ownerChain": "docs/evidence/runtime/2026-10-21-world-editor-native-operations.de.md",
     "resourceAtomicScalarWriteEvidence": "docs/evidence/runtime/2026-10-21-world-editor-native-operations.de.md",
