@@ -59,3 +59,35 @@ mod windows {
 pub fn module() -> Option<*mut std::ffi::c_void> {
     windows::module()
 }
+
+// Wine or Windows: `cargo xwin test -p shroudforge-loader-config --lib kiln_native_runtime --target x86_64-pc-windows-msvc`.
+// KILN_SF_TEST_KFC_RUNTIME names a built kfc-runtime.dll (kiln/build.sh); without it only the first half runs.
+#[cfg(all(test, windows))]
+mod kiln_native_runtime_tests {
+    use super::module;
+    use std::os::windows::ffi::OsStrExt;
+
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn LoadLibraryW(name: *const u16) -> *mut std::ffi::c_void;
+    }
+
+    fn load(name: &std::ffi::OsStr) -> *mut std::ffi::c_void {
+        let wide: Vec<u16> = name.encode_wide().chain(Some(0)).collect();
+        unsafe { LoadLibraryW(wide.as_ptr()) }
+    }
+
+    #[test]
+    fn windows_own_dbghelp_is_never_the_native_runtime_and_kilns_kfc_runtime_is() {
+        // The test exe exports no KfcRuntimeAbi, and neither does the system's dbghelp.dll (a game that runs Kiln).
+        assert!(!load("dbghelp.dll".as_ref()).is_null(), "the system's dbghelp.dll did not load");
+        assert_eq!(module(), None);
+        let Some(path) = std::env::var_os("KILN_SF_TEST_KFC_RUNTIME") else {
+            eprintln!("KILN_SF_TEST_KFC_RUNTIME is not set: Kiln's kfc-runtime.dll half not run");
+            return;
+        };
+        let kfc = load(&path);
+        assert!(!kfc.is_null(), "{path:?} did not load");
+        assert_eq!(module(), Some(kfc));
+    }
+}
