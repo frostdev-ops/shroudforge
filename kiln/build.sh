@@ -41,8 +41,11 @@ for required in kfc-parser/Cargo.toml modules/game-runtime/native/json/LICENSE.M
 done
 # The runtime checks mods' ShroudForge release requirements against VERSION, compiled in
 # (modules/modloader/require_shroudforge_release.rs); version.json below names kiln/UPSTREAM-VERSION. One release.
-[[ $(tr -d '[:space:]' < VERSION) == "$(tr -d '[:space:]' < "$here/UPSTREAM-VERSION")" ]] || {
-  echo "VERSION and kiln/UPSTREAM-VERSION name different releases" >&2; exit 1; }
+release=$(tr -d '\r\n' < VERSION)
+upstream_release=$(tr -d '\r\n' < "$here/UPSTREAM-VERSION")
+[[ $release =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "VERSION must be MAJOR.MINOR.PATCH: '$release'" >&2; exit 1; }
+[[ $release == "$upstream_release" ]] || {
+  echo "VERSION ($release) and kiln/UPSTREAM-VERSION ($upstream_release) name different releases" >&2; exit 1; }
 # Kiln's build compiles no Sentry DSN into the runtime (upstream 1.8.2 reads SHROUDFORGE_SENTRY_DSN at compile time,
 # modules/logging/sentry_telemetry.rs): without one ShroudForge's diagnostics client never starts, whatever the
 # player's consent setting says.

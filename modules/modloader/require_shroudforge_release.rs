@@ -7,8 +7,8 @@
 //! `shroudforge/version.json`. A runtime that a host bundles has no such file,
 //! so every requirement read "unknown"; and a standalone installation's file
 //! left beside it named that installation's release (1.7.9), not the running
-//! runtime's (1.8.2). `installed_version` keeps reading the file for the
-//! release page and the Updater.
+//! runtime's (1.8.2). `installed_version` (the release page, the multiplayer
+//! compatibility report) keeps reading the file, as the Updater does.
 
 use std::path::Path;
 
@@ -78,7 +78,8 @@ mod tests {
             include_str!("../../kiln/UPSTREAM-VERSION").trim(),
             "VERSION and kiln/UPSTREAM-VERSION name different releases"
         );
-        assert!(running().pre.is_empty(), "{}", running_release());
+        // MAJOR.MINOR.PATCH, as kiln/build.sh requires: a pre-release would meet no plain requirement such as >=1.8.2.
+        assert!(running().pre.is_empty() && running().build.is_empty(), "{}", running_release());
     }
 
     #[test]
@@ -142,7 +143,7 @@ mod tests {
             release_dependency_status(&root, "<=1.7.9"),
             ("version-mismatch", release.to_string())
         );
-        // The release page and the Updater keep reading the installation's file.
+        // `installed_version` (the release page, the multiplayer compatibility report) keeps reading the file.
         assert_eq!(crate::installed_version(&root), "1.7.9");
         std::fs::remove_dir_all(root).unwrap();
     }

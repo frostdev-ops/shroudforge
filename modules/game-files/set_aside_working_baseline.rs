@@ -85,9 +85,10 @@ fn folder(path: &Path) -> io::Result<()> {
 /// that installation keeps ShroudForge's own way, the Updater and its recycle bin.
 /// Only the Updater counts, as in the loader's `run_post_install_migrations`:
 /// an installed runtime library without it (Kiln Doctor's `set-aside-loader`
-/// moves only the proxy DLL and leaves `<game>/shroudforge/shroudforge-runtime.dll`)
-/// has no Updater to ask, and refusing there failed every startup asset pass
-/// after a game update (KR-GDZD, KR-9ADC).
+/// moves only the proxy DLLs next to the game and leaves
+/// `<game>/shroudforge/shroudforge-runtime.dll`) has no Updater to ask, and
+/// refusing there failed every startup asset pass after a game update
+/// (KR-GDZD, KR-9ADC).
 pub fn set_aside_without_updater(root: &Path, stem: &str) -> Option<Result<PathBuf, String>> {
     (!crate::paths::updater_executable(root).is_file()).then(|| set_aside(root, stem))
 }
@@ -426,8 +427,9 @@ mod tests {
         fs::remove_dir_all(root).unwrap();
     }
 
-    /// KR-GDZD, KR-9ADC: Kiln Doctor's `set-aside-loader` moves only the proxy DLL, so a runtime library stays in
-    /// `<game>/shroudforge/` without the Updater. There is no Updater to ask: the pair is set aside, not kept.
+    /// KR-GDZD, KR-9ADC: Kiln Doctor's `set-aside-loader` moves only the proxy DLLs next to the game, so a runtime
+    /// library stays in `<game>/shroudforge/` without the Updater. There is no Updater to ask: the pair is set aside,
+    /// not kept.
     #[test]
     fn a_leftover_runtime_library_without_the_updater_does_not_keep_the_outdated_pair() {
         let root = fixture(&[

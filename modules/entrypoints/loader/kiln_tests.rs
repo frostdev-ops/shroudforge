@@ -94,7 +94,7 @@ fn outdated_working_backups_are_replaced_without_an_updater() {
     assert_eq!(fs::read_dir(&kept).unwrap().count(), 1, "one generation is kept");
 
     // KR-GDZD, KR-9ADC: a runtime library left without the Updater (Kiln Doctor's `set-aside-loader` moves only the
-    // proxy DLL) has no Updater to ask either: the next game update's pair is set aside, not refused.
+    // proxy DLLs next to the game) has no Updater to ask either: the next game update's pair is set aside, not refused.
     fs::write(root.join("shroudforge/shroudforge-runtime.dll"), "left behind").unwrap();
     for name in backups {
         fs::write(root.join(name), "the next game version").unwrap();

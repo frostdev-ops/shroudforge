@@ -14,7 +14,7 @@ C functions. With a setting, it drives the player's installed ShroudForge instea
 | `kiln/native/CMakeLists.txt` | wraps upstream's `modules/game-runtime/native` for the cross build |
 | `kiln/cmake/clang-cl-xwin.cmake` | the toolchain file (a copy of Kiln's) |
 | `kiln/sync-upstream.sh` | merges an upstream release branch, rebuilds, tests |
-| `kiln/UPSTREAM-VERSION` | the upstream release merged into `kiln` (written into `version.json`; `build.sh` checks that it names the same release as `VERSION`, which the runtime compiles in for mods' release requirements) |
+| `kiln/UPSTREAM-VERSION` | the upstream release merged into `kiln` (written into `version.json`; `build.sh` checks that it names the same MAJOR.MINOR.PATCH release as `VERSION`, which the runtime compiles in for mods' release requirements) |
 | `kiln/UPSTREAM-PATCHES.md` | every edit to an upstream file, one line each |
 
 ## The interface Kiln drives
@@ -145,26 +145,31 @@ recycle bin and captures new ones from the updated game files. Kiln's bundled co
 failed with "ShroudForge Updater is unavailable", asset preparation failed on every start after a game update, and
 asset mods stayed off until someone deleted the backups by hand.
 
-In a game folder with no ShroudForge installation (neither `shroudforge/shroudforge-updater.exe` nor
-`shroudforge/shroudforge-runtime.dll`), the runtime now moves the outdated pair itself, to
-`<game>/shroudforge/backups/outdated-working-baseline/<stem>/<size>-<mtime of the header backup>/`, and goes on as
-upstream does: new backups from the current game files, then the patch. Details
-(`modules/game-files/set_aside_working_baseline.rs`):
+In a game folder without ShroudForge's Updater (`shroudforge/shroudforge-updater.exe`), the runtime now moves the
+outdated pair itself, to `<game>/shroudforge/backups/outdated-working-baseline/<stem>/<size>-<mtime of the header
+backup>/`, and goes on as upstream does: new backups from the current game files, then the patch. Only the Updater
+counts, as for the post-install migrations: a `shroudforge/shroudforge-runtime.dll` left without it (Kiln Doctor's
+`set-aside-loader` moves only the proxy DLLs next to the game) has no Updater to ask either (0.2.0-dev.33.15; before,
+that file kept the refusal). Details (`modules/game-files/set_aside_working_baseline.rs`):
 
-- kiln-eml's seal `<stem>.kfc.bak.integrity` moves with the pair it describes. Left behind, it would no longer match
-  the new pair and kiln-eml would refuse the pair. kiln-eml treats an unsealed pair by its own rule: it compares the
-  backup with the live resource file and seals the pair when they agree.
+- kiln-eml's seal `<stem>.kfc.bak.integrity` and the runtime's record `<stem>.kfc.baseline.json` move with the pair
+  they describe. Left behind, the seal would no longer match the new pair and kiln-eml would refuse the pair. kiln-eml
+  treats an unsealed pair by its own rule: it compares the backup with the live resource file and seals the pair when
+  they agree.
 - The header backup moves last. A start after an interrupted move still sees an outdated header backup and continues
   in the same folder. The other order could leave an old companion beside a new header backup.
-- Only the newest generation is kept.
-- The backups, the seal and the folders from `<game>/shroudforge` down must be regular files and folders; a link
-  among them is refused before a file moves. The game folder itself and what lies above it are not judged.
+- Only the newest whole pair is kept. A header backup set aside without its companion is kept beside it, never in its
+  place (at most two generations).
+- The backups, the seal, the record and the folders from `<game>/shroudforge` down must be regular files and folders;
+  a link among them is refused before a file moves. The game folder itself and what lies above it are not judged.
 - A new backup appears under its name only when its copy is complete (`<name>.partial` until then), so a start that
   ends during the copy of the 200 MiB resource file cannot leave a half backup that a later start restores from.
 
-With a ShroudForge installation in the game folder nothing changes: its Updater and recycle bin are used, and a
-missing Updater is still an error. Tests: `cargo test -p shroudforge-game-assets` (host, also under Wine) and
-`outdated_working_backups_are_replaced_without_an_updater` in `shroudforge-modloader` (Wine).
+With ShroudForge's Updater in the game folder (a standalone installation's, also one left beside Kiln's bundle)
+nothing changes: that Updater and its recycle bin are used, with upstream's messages. It moves only the pair (kiln-eml's
+seal stays), and an Updater older than 1.7.4 knows no such request, so the pass fails there until ShroudForge is
+updated or its Updater removed. Tests: `cargo test -p shroudforge-game-assets` (host, also under Wine)
+and `outdated_working_backups_are_replaced_without_an_updater` in `shroudforge-modloader` (Wine).
 
 ## A working baseline that is not the source of the game files (dev.30.7)
 
