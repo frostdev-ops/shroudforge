@@ -12,9 +12,10 @@
  *    "status publication", "network transport", "UI actions", "loaded resource indexes", "mod <id>: on_update", ...
  *  - With this export, shroudforge_update also writes one error line to ShroudForge's log ("[runtime] Runtime update
  *    stopped on a Rust panic in <step>: <message> at <file:line:column>") before it returns false.
- *  - The same build ends a fault inside a mod's native function (called from its Lua code) at that call: the mod's native
- *    functions go off for the session with an error line naming the mod, the exception and the DLL+offset, and the other
- *    mods run on (modules/mod-runtime/native_bridge/kiln_guard_native_call.rs).
+ *  - The same build ends a fault inside a mod's own native code (a native function its Lua code calls) at that call:
+ *    the mod's native functions go off for the session with an error line naming the mod, the exception and the
+ *    DLL+offset, and the other mods run on (modules/mod-runtime/native_bridge/kiln_guard_native_call.rs). A fault in
+ *    ShroudForge's own code, a stack overflow, a corrupt heap or a fail-fast still reaches the host's guard.
  */
 #pragma once
 #include <stddef.h>

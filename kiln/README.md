@@ -503,8 +503,13 @@ code reached only the host's guard, and one silent source of it was a mod's own 
   (`native_bridge/kiln_guarded_call.c`, built for Windows targets by `modules/mod-runtime/build.rs`). A fault ends that call
   with an error naming the function, the exception and the DLL with its offset. That mod's native functions are off for
   the rest of the session, and one error line under the mod's id says so (`kiln_guard_native_call.rs`). The Lua error
-  takes the usual way (an `on_update` that fails unloads that one mod); the other mods run on. A stack overflow's guard
-  page is put back. This does not limit what native code may do; it keeps one mod's crash from stopping the others.
+  takes the usual way (an `on_update` that fails unloads that one mod); the other mods run on.
+- The guard takes only an exception raised in the mod's own code: its DLL, or what that called outside ShroudForge (the
+  C runtime, Windows, the game). Its filter walks the stack from the fault up to the guard; a frame in ShroudForge's own
+  module on the way (a host function the DLL called: log, push, fail, the camera read) means ShroudForge's state is
+  unknown, so the exception goes on to the host's guard and the update stops, as before. So do a stack overflow, a
+  corrupt heap, a fail-fast and exceptions that are neither errors nor warnings. This does not limit what native code
+  may do; it keeps one mod's crash from stopping the others.
 - The update names its steps (`modules/mod-runtime/kiln_update_step.rs`: "native DLL loads", "network health", "remote
   UI", "configuration refresh", "status publication", "network transport", "UI actions", "mod <id>: on_update", "loaded
   resource indexes", ...). A panic hook (installed once by `shroudforge_create`, it chains the previous hook) keeps the
@@ -514,7 +519,9 @@ code reached only the host's guard, and one silent source of it was a mod's own 
   host's own line can say where a fault it caught happened (kiln-shroudforge `update_failure.h`).
 
 Tests: `cargo test -p shroudforge-api --lib kiln_update_step` and `kiln_guard_native_call` (host); `cargo xwin test -p
-shroudforge-api --lib native_bridge` under Wine (`a_fault_in_a_native_function_ends_the_call_and_turns_that_mods_functions_off`).
+shroudforge-api --lib native_bridge` under Wine (`a_fault_in_a_native_function_ends_the_call_and_turns_that_mods_functions_off`,
+`a_fault_in_shroudforges_own_code_goes_on_to_the_hosts_guard`,
+`the_guard_takes_errors_and_warnings_but_not_a_stack_overflow_a_corrupt_heap_or_a_fail_fast`).
 
 ## Merging upstream
 

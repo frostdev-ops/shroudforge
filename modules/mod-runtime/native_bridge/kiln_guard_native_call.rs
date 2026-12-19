@@ -1,11 +1,16 @@
 //! Kiln layer (0.2.0-dev.33.18, KR-4HAR): crash isolation for a mod's native functions called from its Lua code.
 //!
-//! A fault inside a mod's DLL (an access violation, a stack overflow, a C++ exception thrown out of the C ABI) used to
-//! unwind through the Lua runtime into the host's guard around `shroudforge_update`: every Lua mod stopped, and
+//! A fault inside a mod's DLL (an access violation, a C++ exception thrown out of the C ABI, ...) used to unwind through
+//! the Lua runtime into the host's guard around `shroudforge_update`: every Lua mod stopped, and
 //! ShroudForge's log had no line about it. Now the call ends with an error that names the function, the exception and the
 //! DLL with its offset (`kiln_guarded_call.c` catches it on Windows), and that mod's native functions are off for the rest
 //! of the session: its state after a fault is unknown, so it is not called again. The Lua error takes the usual way (an
 //! `on_update` that fails unloads that one mod); the other mods run on.
+//!
+//! The guard takes only an exception raised in the mod's own code (its DLL, or what that called outside ShroudForge). A
+//! fault in ShroudForge's own code (a host function the DLL called, such as log, push or the camera read), a stack
+//! overflow, a corrupt heap and a fail-fast go on to the host's guard as before: the update stops, and the host names
+//! the fault (`kiln_guarded_call.c` says why).
 //!
 //! This does not limit what a mod's native code may do. It only keeps one mod's crash from stopping the others.
 use super::{NativeFunction, NativeResults, NativeValue};
@@ -25,6 +30,9 @@ pub(crate) struct NativeFault {
 
 #[cfg(windows)]
 unsafe extern "C" {
+    /// 1: the guard takes an exception with this code when the mod's own code raised it (`kiln_guarded_call.c`).
+    #[cfg(test)]
+    pub(crate) fn sf_kiln_guard_catches_code(code: u32) -> i32;
     fn sf_kiln_guarded_native_call(
         function: NativeFunction,
         context: *mut c_void,
@@ -61,7 +69,8 @@ pub(crate) unsafe fn init(
     }
 }
 
-/// Calls `function` under the guard. `Err`: it ended in an exception (Windows only; elsewhere it is called directly).
+/// Calls `function` under the guard. `Err`: an exception in the mod's own code ended it (Windows only; elsewhere it is
+/// called directly). An exception the guard does not take goes on to the host's guard (`kiln_guarded_call.c`).
 ///
 /// # Safety
 /// As for calling `function` itself.

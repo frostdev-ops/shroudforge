@@ -82,10 +82,13 @@ fn collect_lua_files(dir: &Path, out: &mut Vec<PathBuf>) -> std::io::Result<()> 
 }
 
 /// Kiln layer (native_bridge/kiln_guard_native_call.rs): a mod's native function runs under a structured exception guard,
-/// which only C has. Windows targets only; elsewhere the function is called directly.
+/// which only C has. Windows targets only; elsewhere the function is called directly. `kiln_guard_test_outer.c` is the
+/// tests' outer guard: nothing in the runtime refers to it, so the linker leaves it out of the DLL.
 fn compile_kiln_guarded_call() {
     let source = Path::new("native_bridge").join("kiln_guarded_call.c");
+    let test_outer = Path::new("native_bridge").join("kiln_guard_test_outer.c");
     println!("cargo:rerun-if-changed={}", source.display());
+    println!("cargo:rerun-if-changed={}", test_outer.display());
     println!("cargo:rerun-if-env-changed=SHROUDFORGE_STATIC_CRT");
     if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;
@@ -98,7 +101,7 @@ fn compile_kiln_guarded_call() {
             .split(',')
             .any(|feature| feature == "crt-static");
     let mut build = cc::Build::new();
-    build.file(&source);
+    build.file(&source).file(&test_outer);
     if msvc {
         build.static_crt(static_crt);
     }

@@ -282,7 +282,8 @@ fn the_local_camera_follows_the_mods_runtime_access() {
     assert_eq!(read(view.as_mut_ptr(), VIEW_VALUES), 7);
 }
 
-/// Kiln layer (kiln_guard_native_call.rs): reads address 0x10, an access violation inside this test binary.
+/// Kiln layer (kiln_guard_native_call.rs): reads address 0x10 inside this test binary, which is ShroudForge's own module
+/// here (the guard is linked into it): a fault in ShroudForge's code, not a mod's.
 #[cfg(windows)]
 unsafe extern "C" fn crash(
     _context: *mut c_void,
@@ -293,6 +294,24 @@ unsafe extern "C" fn crash(
     unsafe { std::ptr::read_volatile(0x10 as *const u32) };
 }
 
+/// Kiln layer: code of another module that faults, as a mod's DLL does: ntdll's `strlen`, registered with the context
+/// 0x10, reads address 0x10.
+#[cfg(windows)]
+fn foreign_crash() -> NativeFunction {
+    use windows_sys::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
+    let name: Vec<u16> = "ntdll.dll".encode_utf16().chain([0]).collect();
+    let ntdll = unsafe { GetModuleHandleW(name.as_ptr()) };
+    assert!(!ntdll.is_null(), "ntdll.dll is loaded");
+    let strlen = unsafe { GetProcAddress(ntdll, c"strlen".as_ptr().cast()) }.expect("ntdll.dll exports strlen");
+    unsafe { std::mem::transmute::<unsafe extern "system" fn() -> isize, NativeFunction>(strlen) }
+}
+
+#[cfg(windows)]
+unsafe extern "C" {
+    /// kiln_guard_test_outer.c: a catch-all guard around `body`, as the host's around shroudforge_update.
+    fn sf_kiln_test_outer_guard(body: unsafe extern "C" fn(*mut c_void), data: *mut c_void, code: *mut u32) -> i32;
+}
+
 /// Kiln layer (KR-4HAR): a crash in a mod's native function ends that call with the exception and the module, turns
 /// that mod's native functions off, and leaves every other mod's alone. Windows (the guard is structured exception
 /// handling); run by cargo xwin test under Wine.
@@ -300,7 +319,7 @@ unsafe extern "C" fn crash(
 #[test]
 fn a_fault_in_a_native_function_ends_the_call_and_turns_that_mods_functions_off() {
     let record = open_host("bridge.fault", Path::new("mods/fault")).unwrap();
-    assert_eq!(register(record, c"crash", crash, 0), 1);
+    assert_eq!(register(record, c"crash", foreign_crash(), 0x10), 1);
     assert_eq!(register(record, c"echo", echo, 0), 1);
     close_registration(record, true);
     let other = open_host("bridge.fault.other", Path::new("mods/fault-other")).unwrap();
@@ -310,14 +329,48 @@ fn a_fault_in_a_native_function_ends_the_call_and_turns_that_mods_functions_off(
     assert_eq!(call("bridge.fault", "echo", &[]).unwrap(), Vec::new());
     let error = call("bridge.fault", "crash", &[]).unwrap_err();
     assert!(
-        error.starts_with("native function 'crash' faulted: exception 0xC0000005 (access violation: read of 0x10) at "),
+        error.starts_with("native function 'crash' faulted: exception 0xC0000005 (access violation: read of 0x"),
         "{error}"
     );
-    assert!(error.contains(".exe+0x"), "the test binary holds the fault: {error}");
+    assert!(error.contains(") at ntdll.dll+0x"), "the module that holds the fault: {error}");
     assert!(error.ends_with("turned this mod's native functions off for the rest of this session; the other mods run on"), "{error}");
     // the mod's other functions are off now, with the first fault's words
     assert_eq!(call("bridge.fault", "echo", &[]), Err(error.clone()));
     assert_eq!(call("bridge.fault", "crash", &[]), Err(error));
     // another mod's functions run on
     assert_eq!(call("bridge.fault.other", "echo", &[NativeArgument::Integer(7)]).unwrap(), vec![NativeResult::Integer(7)]);
+}
+
+/// Calls "bridge.inner"'s `crash`; writes 1 to `data` when the call returned.
+#[cfg(windows)]
+unsafe extern "C" fn call_inner_crash(data: *mut c_void) {
+    let _ = call("bridge.inner", "crash", &[]);
+    unsafe { *data.cast::<u32>() = 1 };
+}
+
+/// Kiln layer (KR-4HAR review): a fault in ShroudForge's own code is not the mod's. The guard lets it go on to the
+/// host's guard (here a catch-all around the call), as before, and the mod is not blamed.
+#[cfg(windows)]
+#[test]
+fn a_fault_in_shroudforges_own_code_goes_on_to_the_hosts_guard() {
+    let record = open_host("bridge.inner", Path::new("mods/inner")).unwrap();
+    assert_eq!(register(record, c"crash", crash, 0), 1);
+    close_registration(record, true);
+    let (mut returned, mut code) = (0_u32, 0_u32);
+    let body = unsafe { sf_kiln_test_outer_guard(call_inner_crash, (&raw mut returned).cast(), &mut code) };
+    assert_eq!((body, returned, code), (0, 0, 0xC000_0005), "the outer guard took the fault, not the mod's guard");
+    assert_eq!(super::guard::off_reason("bridge.inner"), None);
+}
+
+/// Kiln layer: which exceptions the guard takes when the mod's own code raised them (kiln_guarded_call.c).
+#[cfg(windows)]
+#[test]
+fn the_guard_takes_errors_and_warnings_but_not_a_stack_overflow_a_corrupt_heap_or_a_fail_fast() {
+    use super::guard::sf_kiln_guard_catches_code as catches;
+    for code in [0xC000_0005, 0xC000_001D, 0xC000_0094, 0xE06D_7363, 0x8000_0003, 0x8000_0001] {
+        assert_eq!(unsafe { catches(code) }, 1, "{code:#X}");
+    }
+    for code in [0xC000_00FD, 0xC000_0374, 0xC000_0409, 0xC000_0602, 0x4001_0006, 0x406D_1388, 0] {
+        assert_eq!(unsafe { catches(code) }, 0, "{code:#X}");
+    }
 }
