@@ -306,6 +306,21 @@ fn foreign_crash() -> NativeFunction {
     unsafe { std::mem::transmute::<unsafe extern "system" fn() -> isize, NativeFunction>(strlen) }
 }
 
+/// Kiln layer: code in no module that reads address 0x10, whatever its arguments (`mov eax, [0x10]; ret`).
+#[cfg(windows)]
+fn generated_crash() -> *const c_void {
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn VirtualAlloc(address: *const c_void, size: usize, kind: u32, protect: u32) -> *mut c_void;
+    }
+    const CODE: [u8; 8] = [0x8B, 0x04, 0x25, 0x10, 0x00, 0x00, 0x00, 0xC3];
+    // MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE
+    let page = unsafe { VirtualAlloc(std::ptr::null(), 4096, 0x3000, 0x40) };
+    assert!(!page.is_null(), "an executable page");
+    unsafe { std::ptr::copy_nonoverlapping(CODE.as_ptr(), page.cast::<u8>(), CODE.len()) };
+    page
+}
+
 #[cfg(windows)]
 unsafe extern "C" {
     /// kiln_guard_test_outer.c: a catch-all guard around `body`, as the host's around shroudforge_update.
@@ -334,10 +349,12 @@ fn a_fault_in_a_native_function_ends_the_call_and_turns_that_mods_functions_off(
     );
     assert!(error.contains(") at ntdll.dll+0x"), "the module that holds the fault: {error}");
     assert!(error.ends_with("turned this mod's native functions off for the rest of this session; the other mods run on"), "{error}");
-    // the mod's other functions are off now, with the first fault's words
+    // the mod's other functions are off now, with the first fault's words, and it lists none
     assert_eq!(call("bridge.fault", "echo", &[]), Err(error.clone()));
     assert_eq!(call("bridge.fault", "crash", &[]), Err(error));
+    assert!(function_names("bridge.fault").is_empty());
     // another mod's functions run on
+    assert_eq!(function_names("bridge.fault.other"), vec!["echo"]);
     assert_eq!(call("bridge.fault.other", "echo", &[NativeArgument::Integer(7)]).unwrap(), vec![NativeResult::Integer(7)]);
 }
 
@@ -360,6 +377,28 @@ fn a_fault_in_shroudforges_own_code_goes_on_to_the_hosts_guard() {
     let body = unsafe { sf_kiln_test_outer_guard(call_inner_crash, (&raw mut returned).cast(), &mut code) };
     assert_eq!((body, returned, code), (0, 0, 0xC000_0005), "the outer guard took the fault, not the mod's guard");
     assert_eq!(super::guard::off_reason("bridge.inner"), None);
+    assert_eq!(function_names("bridge.inner"), vec!["crash"]);
+}
+
+/// Kiln layer (KR-4HAR): a fault in a DLL's `ShroudforgeModNativeInit` ends the init with an error (the DLL Manager logs
+/// it) and turns off the functions the mod's other DLLs registered.
+#[cfg(windows)]
+#[test]
+fn a_fault_in_a_dlls_init_turns_that_mods_functions_off() {
+    let first = open_host("bridge.init-fault", Path::new("mods/init-fault")).unwrap();
+    assert_eq!(register(first, c"echo", echo, 0), 1);
+    close_registration(first, true);
+    let init: InitFunction = unsafe { std::mem::transmute(generated_crash()) };
+    let second = open_host("bridge.init-fault", Path::new("mods/init-fault")).unwrap();
+    let error = unsafe { super::guard::init("bridge.init-fault", init, second.host()) }.unwrap_err();
+    close_registration(second, false);
+    assert!(
+        error.starts_with("ShroudforgeModNativeInit faulted: exception 0xC0000005 (access violation: read of 0x10) at 0x"),
+        "{error}"
+    );
+    assert!(error.contains(" (in no module). ShroudForge ended the call and turned this mod's native functions off"), "{error}");
+    assert_eq!(call("bridge.init-fault", "echo", &[]), Err(error));
+    assert!(function_names("bridge.init-fault").is_empty());
 }
 
 /// Kiln layer: which exceptions the guard takes when the mod's own code raised them (kiln_guarded_call.c).

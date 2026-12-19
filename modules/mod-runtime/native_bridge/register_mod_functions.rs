@@ -132,6 +132,10 @@ pub(crate) fn close_registration(record: &'static HostRecord, keep: bool) {
 }
 
 pub(crate) fn function_names(mod_id: &str) -> Vec<String> {
+    // Kiln layer: a mod whose native functions are off after a fault lists none (kiln_guard_native_call.rs)
+    if super::guard::off_reason(mod_id).is_some() {
+        return Vec::new();
+    }
     functions()
         .get(mod_id)
         .map(|owned| owned.keys().cloned().collect())

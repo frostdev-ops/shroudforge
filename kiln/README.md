@@ -500,10 +500,12 @@ code reached only the host's guard, and one silent source of it was a mod's own 
 (`modules/mod-runtime/native_bridge/call_mod_function.rs`) directly, on the update's thread.
 
 - A mod's native function, and its DLL's `ShroudforgeModNativeInit`, run under a structured exception guard
-  (`native_bridge/kiln_guarded_call.c`, built for Windows targets by `modules/mod-runtime/build.rs`). A fault ends that call
-  with an error naming the function, the exception and the DLL with its offset. That mod's native functions are off for
-  the rest of the session, and one error line under the mod's id says so (`kiln_guard_native_call.rs`). The Lua error
-  takes the usual way (an `on_update` that fails unloads that one mod); the other mods run on.
+  (`native_bridge/kiln_guarded_call.c`, built for Windows targets by `modules/mod-runtime/build.rs`). A fault in the mod's
+  own code ends that call with an error naming the function, the exception and the DLL with its offset. That mod's
+  native functions are off for the rest of the session, and one error line under the mod's id says so
+  (`kiln_guard_native_call.rs`; for a fault in the init, the DLL Manager's line about the DLL says it).
+  `shroudforge.native.call` returns nil and that error, as for any native call that failed: the mod's Lua code runs on,
+  its later native calls return the same error and `shroudforge.native.functions()` lists none. The other mods run on.
 - The guard takes only an exception raised in the mod's own code: its DLL, or what that called outside ShroudForge (the
   C runtime, Windows, the game). Its filter walks the stack from the fault up to the guard; a frame in ShroudForge's own
   module on the way (a host function the DLL called: log, push, fail, the camera read) means ShroudForge's state is
@@ -520,7 +522,7 @@ code reached only the host's guard, and one silent source of it was a mod's own 
 
 Tests: `cargo test -p shroudforge-api --lib kiln_update_step` and `kiln_guard_native_call` (host); `cargo xwin test -p
 shroudforge-api --lib native_bridge` under Wine (`a_fault_in_a_native_function_ends_the_call_and_turns_that_mods_functions_off`,
-`a_fault_in_shroudforges_own_code_goes_on_to_the_hosts_guard`,
+`a_fault_in_shroudforges_own_code_goes_on_to_the_hosts_guard`, `a_fault_in_a_dlls_init_turns_that_mods_functions_off`,
 `the_guard_takes_errors_and_warnings_but_not_a_stack_overflow_a_corrupt_heap_or_a_fail_fast`).
 
 ## Merging upstream

@@ -1,11 +1,12 @@
 //! Kiln layer (0.2.0-dev.33.18, KR-4HAR): crash isolation for a mod's native functions called from its Lua code.
 //!
 //! A fault inside a mod's DLL (an access violation, a C++ exception thrown out of the C ABI, ...) used to unwind through
-//! the Lua runtime into the host's guard around `shroudforge_update`: every Lua mod stopped, and
-//! ShroudForge's log had no line about it. Now the call ends with an error that names the function, the exception and the
-//! DLL with its offset (`kiln_guarded_call.c` catches it on Windows), and that mod's native functions are off for the rest
-//! of the session: its state after a fault is unknown, so it is not called again. The Lua error takes the usual way (an
-//! `on_update` that fails unloads that one mod); the other mods run on.
+//! the Lua runtime into the host's guard around `shroudforge_update`: every Lua mod stopped, and ShroudForge's log had no
+//! line about it. Now the call ends with an error that names the function, the exception and the DLL with its offset
+//! (`kiln_guarded_call.c` catches it on Windows), and that mod's native functions are off for the rest of the session:
+//! its state after a fault is unknown, so it is not called again. `shroudforge.native.call` returns nil and that error,
+//! as for any native call that failed; the mod's Lua code runs on, its later native calls return the same error, and
+//! `shroudforge.native.functions()` lists none. The other mods run on.
 //!
 //! The guard takes only an exception raised in the mod's own code (its DLL, or what that called outside ShroudForge). A
 //! fault in ShroudForge's own code (a host function the DLL called, such as log, push or the camera read), a stack
@@ -16,7 +17,7 @@
 use super::{NativeFunction, NativeResults, NativeValue};
 use std::collections::BTreeMap;
 use std::ffi::c_void;
-use std::sync::Mutex;
+use std::sync::{Mutex, PoisonError};
 
 /// What the guard's filter copied from the exception record (`SfKilnNativeFault` in kiln_guarded_call.c).
 #[repr(C)]
@@ -50,7 +51,8 @@ unsafe extern "C" {
 }
 
 /// The DLL's `ShroudforgeModNativeInit` under the guard: `Ok` its answer, `Err` the words of its fault (the mod's
-/// native functions are then off, as after a fault in one of them).
+/// native functions are then off, as after a fault in one of them). No line here: the DLL Manager logs the `Err` with the
+/// DLL's path (native_dlls.rs), once.
 ///
 /// # Safety
 /// As for calling `init` itself.
@@ -65,7 +67,9 @@ pub(crate) unsafe fn init(
     if unsafe { sf_kiln_guarded_native_init(init, host, &mut accepted, &mut fault) } != 0 {
         Ok(accepted)
     } else {
-        Err(switch_off(mod_id, "ShroudforgeModNativeInit", &fault))
+        let reason = off_words("ShroudforgeModNativeInit", &fault);
+        record_off(mod_id, &reason);
+        Err(reason)
     }
 }
 
@@ -102,26 +106,33 @@ static OFF: Mutex<BTreeMap<String, String>> = Mutex::new(BTreeMap::new());
 
 /// Why `mod_id`'s native functions are off, if they are.
 pub(crate) fn off_reason(mod_id: &str) -> Option<String> {
-    OFF.lock().ok().and_then(|off| off.get(mod_id).cloned())
+    OFF.lock().unwrap_or_else(PoisonError::into_inner).get(mod_id).cloned()
+}
+
+/// Turns `mod_id`'s native functions off; true when they were on (the mod's first fault).
+fn record_off(mod_id: &str, reason: &str) -> bool {
+    let mut off = OFF.lock().unwrap_or_else(PoisonError::into_inner);
+    if off.contains_key(mod_id) {
+        return false;
+    }
+    off.insert(mod_id.to_owned(), reason.to_owned());
+    true
+}
+
+/// "native function 'x' faulted: exception ... ShroudForge ended the call and turned ..."
+fn off_words(what: &str, fault: &NativeFault) -> String {
+    let words = describe(fault, module_of(fault.address));
+    format!(
+        "{what} faulted: {words}. ShroudForge ended the call and turned this mod's native functions off for the rest of \
+         this session; the other mods run on"
+    )
 }
 
 /// Turns `mod_id`'s native functions off after `function` faulted; returns the call's error text. The first fault is
 /// logged once, as an error line in ShroudForge's log under the mod's id.
 pub(crate) fn switch_off(mod_id: &str, function: &str, fault: &NativeFault) -> String {
-    let words = describe(fault, module_of(fault.address));
-    let reason = format!(
-        "native function '{function}' faulted: {words}. ShroudForge ended the call and turned this mod's native \
-         functions off for the rest of this session; the other mods run on"
-    );
-    let first = OFF
-        .lock()
-        .map(|mut off| {
-            let first = !off.contains_key(mod_id);
-            off.entry(mod_id.to_owned()).or_insert_with(|| reason.clone());
-            first
-        })
-        .unwrap_or(true);
-    if first {
+    let reason = off_words(&format!("native function '{function}'"), fault);
+    if record_off(mod_id, &reason) {
         tracing::error!(target: "shroudforge::runtime", mod_id = %mod_id, "{reason}");
     }
     reason
