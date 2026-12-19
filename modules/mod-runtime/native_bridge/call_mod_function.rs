@@ -32,6 +32,10 @@ pub(crate) fn call(
     name: &str,
     arguments: &[NativeArgument],
 ) -> Result<Vec<NativeResult>, String> {
+    // Kiln layer: after a fault, this mod's native functions stay off (kiln_guard_native_call.rs)
+    if let Some(reason) = guard::off_reason(mod_id) {
+        return Err(reason);
+    }
     let Some((function, context)) = registration::find(mod_id, name) else {
         return Err(format!(
             "native function '{name}' is not registered by this mod's DLLs"
@@ -49,7 +53,12 @@ pub(crate) fn call(
     } else {
         values.as_ptr()
     };
-    unsafe { function(context as *mut c_void, pointer, values.len(), &mut results) };
+    // Kiln layer: under a structured exception guard, so a crash in the mod's DLL ends this call, not every mod's update
+    if let Err(fault) =
+        unsafe { guard::call(function, context as *mut c_void, pointer, values.len(), &mut results) }
+    {
+        return Err(guard::switch_off(mod_id, name, &fault));
+    }
     match collected.failure {
         Some(reason) => Err(reason),
         None => Ok(collected.values),

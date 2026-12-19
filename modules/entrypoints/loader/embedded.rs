@@ -633,10 +633,13 @@ pub unsafe extern "C" fn shroudforge_create(game: *const u16) -> *mut RuntimeHan
             .map_err(|error| format!("mod loading failed at {}: {error}", game.display()))?;
         Ok(RuntimeHandle(loader))
     }
+    // Kiln layer: a panic in the running update is logged with its step and location (kiln_update_step.rs)
+    shroudforge_api::kiln_update_step::install_panic_hook();
     match std::panic::catch_unwind(|| {
         let Some(game) = path(game) else {
             return std::ptr::null_mut();
         };
+        kiln_set_update_game(&game);
         match create_runtime(game.clone()) {
             Ok(handle) => Box::into_raw(Box::new(handle)),
             Err(error) => {
@@ -679,10 +682,48 @@ pub unsafe extern "C" fn shroudforge_update(
     if handle.is_null() {
         return false;
     }
-    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+    use shroudforge_api::kiln_update_step as step;
+    step::begin_turn();
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
         (*handle).0.update(delta_seconds)
-    }))
-    .is_ok()
+    })) {
+        Ok(()) => {
+            step::end_turn();
+            true
+        }
+        Err(payload) => {
+            // Kiln layer (KR-4HAR): upstream returned false without a word, so the host's log said only that the
+            // update failed. One error line: where the update was and what panicked. The step stays readable for the
+            // host (shroudforge_kiln_update_step).
+            let line = step::stopped_line(&step::current(), step::take_panic().as_deref(), &panic_detail(&*payload));
+            kiln_log_update_error(&line);
+            false
+        }
+    }
+}
+
+/// Kiln layer: the game folder of the runtime `shroudforge_create` made, for `shroudforge_update`'s one error line.
+static KILN_UPDATE_GAME: std::sync::Mutex<Option<PathBuf>> = std::sync::Mutex::new(None);
+
+fn kiln_set_update_game(game: &Path) {
+    if let Ok(mut slot) = KILN_UPDATE_GAME.lock() {
+        *slot = Some(game.to_path_buf());
+    }
+}
+
+fn kiln_log_update_error(line: &str) {
+    let game = KILN_UPDATE_GAME.lock().ok().and_then(|slot| slot.clone());
+    if let Some(game) = game {
+        let _ = shroudforge_logging::append(&game, 'E', "runtime", line);
+    }
+}
+
+/// Kiln layer (kiln/abi/update_step.h): what the running update was in, for the host's report after a failed turn (a
+/// fault the host caught, or false). UTF-8, NUL-terminated, cut to `size` at a character boundary; returns the full
+/// length; "" (0) outside an update. Call it on the thread that called `shroudforge_update`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn shroudforge_kiln_update_step(out: *mut std::ffi::c_char, size: usize) -> usize {
+    std::panic::catch_unwind(|| unsafe { shroudforge_api::kiln_update_step::copy_current(out, size) }).unwrap_or(0)
 }
 
 #[unsafe(no_mangle)]

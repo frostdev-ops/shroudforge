@@ -72,7 +72,14 @@ pub(crate) fn initialize(
     let record = open_host(mod_id, mod_directory)?;
     tracing::debug!(target: "shroudforge::dll_manager", mod_id,
         "Initializing the native bridge of a mod DLL");
-    let accepted = unsafe { init(record.host()) } != 0;
+    // Kiln layer: a fault in the DLL's init ends it like a refusal, and turns the mod's native functions off
+    let accepted = match unsafe { super::guard::init(mod_id, init, record.host()) } {
+        Ok(answer) => answer != 0,
+        Err(reason) => {
+            close_registration(record, false);
+            return Err(reason);
+        }
+    };
     close_registration(record, accepted);
     if !accepted {
         return Err("ShroudforgeModNativeInit reported a failure. Its native functions are unavailable".into());

@@ -16,18 +16,24 @@ const STRICTEST_READER_STALENESS_SECONDS: u64 = 5;
 
 impl IngameRuntime {
     pub fn update(&mut self, delta_seconds: f64) {
+        // Kiln layer: each step is named for the host's report of a stopped update (kiln_update_step.rs)
+        use crate::kiln_update_step::enter;
+        enter("diagnostics");
         let mut diagnostic_host = super::run_diagnostic_job::RuntimeDiagnosticHost::new(
             &self.runner,
             self.active_mod_ids(),
         );
         self.diagnostics.tick_with_host(&mut diagnostic_host);
+        enter("native DLL loads");
         self.runner
             .lua
             .app_data_ref::<AppState>()
             .unwrap()
             .poll_native_dll_loads();
+        enter("runtime reload request");
         self.process_runtime_reload_request();
         if std::time::Instant::now() >= self.next_status {
+            enter("network health");
             let config = shroudforge_loader_config::config::read_loader_in_background(&self.root).ok();
             let is_server = self
                 .runner
@@ -59,18 +65,24 @@ impl IngameRuntime {
             } else {
                 shroudforge_steam_networking::service_shutdown();
             }
+            enter("remote UI");
             shroudforge_steam_networking::service_remote_ui(&self.root, config.as_ref(), is_server);
+            enter("configuration refresh");
             self.refresh_configuration();
             let now = std::time::Instant::now();
             if now >= self.next_status_publication {
+                enter("status publication");
                 self.publish_status(true);
                 self.next_status_publication = now + STATUS_PUBLICATION_INTERVAL;
             }
             self.next_status = now + std::time::Duration::from_secs(1);
         }
+        enter("network transport");
         shroudforge_steam_networking::service_transport();
+        enter("UI actions");
         crate::env::shroudforge::dispatch_ui_actions(&self.runner.lua, &self.active_mod_ids());
         self.update_mod_callbacks(delta_seconds);
+        enter("loaded resource indexes");
         let state = self.runner.lua.app_data_ref::<AppState>().unwrap();
         state.advance_loaded_resource_indexes();
     }

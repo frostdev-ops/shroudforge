@@ -11,6 +11,9 @@ mod read_local_camera;
 mod registration;
 #[path = "track_game_access.rs"]
 mod access;
+// Kiln layer: a fault in a mod's native function ends that call and turns the mod's native functions off
+#[path = "kiln_guard_native_call.rs"]
+mod guard;
 
 pub(crate) use access::{has_game_access, set_game_access};
 pub(crate) use call::{NativeArgument, NativeResult, call};

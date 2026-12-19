@@ -42,6 +42,10 @@ mlua = { version = "0.11.2", features = ["lua54", "error-send", "vendored"] }
 once_cell = "1.21.3"
 ouroboros = "0.18.5"
 
+[build-dependencies]
+# Kiln layer: native_bridge/kiln_guarded_call.c (the structured exception guard of a mod's native call)
+cc = "1.2"
+
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61.2", features = [
     "Win32_Foundation",

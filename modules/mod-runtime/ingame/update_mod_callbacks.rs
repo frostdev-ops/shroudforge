@@ -11,6 +11,7 @@ impl IngameRuntime {
                 if std::time::Instant::now() < item.next_update {
                     continue;
                 }
+                crate::kiln_update_step::enter_mod(&item.id, "pending cleanup");
                 self.diagnostics.release_mod_host(&item.id);
                 if item.try_unload(&self.runner.lua).is_ok() {
                     self.runner
@@ -28,6 +29,7 @@ impl IngameRuntime {
                 if std::time::Instant::now() < item.next_update {
                     continue;
                 }
+                crate::kiln_update_step::enter_mod(&item.id, "on_update");
                 let started = self
                     .diagnostics
                     .enabled("mods")
@@ -63,6 +65,7 @@ impl IngameRuntime {
                     .filter(|next| *next > completed)
                     .unwrap_or(completed + item.update_interval);
                 if let Err(error) = result {
+                    crate::kiln_update_step::enter_mod(&item.id, "on_update failure cleanup");
                     tracing::error!(target: "shroudforge::runtime", mod_id = %item.id,
                         "on_update failed: {error}");
                     self.errors

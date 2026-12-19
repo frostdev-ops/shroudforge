@@ -491,6 +491,31 @@ DLLs write logs into their package folder after the pass). That is a known gap: 
 is not prepared again when only that file changed; such a file needs another name. Test (a guard; upstream's code is
 unchanged): `cargo test -p shroudforge-package --lib a_packages_config_txt_is_an_input_of_the_preparation_fingerprint`.
 
+## One mod's native crash ends one mod, and a stopped update says why (0.2.0-dev.33.18)
+
+KR-4HAR: on Kiln 33.17 the host's mods loop stopped at about turn 582 with "ShroudForge's runtime update failed", and
+ShroudForge's log said nothing. Two silent paths end an update that way. A Rust panic inside the update is caught by
+`shroudforge_update` (`modules/entrypoints/loader/embedded.rs`), which returned false without a word. A fault in native
+code reached only the host's guard, and one silent source of it was a mod's own DLL: a Lua mod calls its native functions
+(`modules/mod-runtime/native_bridge/call_mod_function.rs`) directly, on the update's thread.
+
+- A mod's native function, and its DLL's `ShroudforgeModNativeInit`, run under a structured exception guard
+  (`native_bridge/kiln_guarded_call.c`, built for Windows targets by `modules/mod-runtime/build.rs`). A fault ends that call
+  with an error naming the function, the exception and the DLL with its offset. That mod's native functions are off for
+  the rest of the session, and one error line under the mod's id says so (`kiln_guard_native_call.rs`). The Lua error
+  takes the usual way (an `on_update` that fails unloads that one mod); the other mods run on. A stack overflow's guard
+  page is put back. This does not limit what native code may do; it keeps one mod's crash from stopping the others.
+- The update names its steps (`modules/mod-runtime/kiln_update_step.rs`: "native DLL loads", "network health", "remote
+  UI", "configuration refresh", "status publication", "network transport", "UI actions", "mod <id>: on_update", "loaded
+  resource indexes", ...). A panic hook (installed once by `shroudforge_create`, it chains the previous hook) keeps the
+  panic's message and location for the thread. When `shroudforge_update` catches a panic, it writes one error line,
+  `[runtime] Runtime update stopped on a Rust panic in <step>: <message> at <file:line:column>`, then returns false.
+- `shroudforge_kiln_update_step` (`kiln/abi/update_step.h`, optional) gives the host the step after a failed turn, so the
+  host's own line can say where a fault it caught happened (kiln-shroudforge `update_failure.h`).
+
+Tests: `cargo test -p shroudforge-api --lib kiln_update_step` and `kiln_guard_native_call` (host); `cargo xwin test -p
+shroudforge-api --lib native_bridge` under Wine (`a_fault_in_a_native_function_ends_the_call_and_turns_that_mods_functions_off`).
+
 ## Merging upstream
 
 ```

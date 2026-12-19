@@ -57,3 +57,12 @@ if not re.search(restore_pattern, src):
     raise SystemExit('restore-only signature changed: shroudforge_restore_clean')
 if 'int32_t shroudforge_restore_clean(const uint16_t* game, char* reason, size_t reason_size);' not in restore_header:
     raise SystemExit('kiln/abi/restore_clean.h does not declare: shroudforge_restore_clean')
+
+# The step of a failed update (kiln/abi/update_step.h): the Rust definition and the C declaration must agree.
+step_header = (root / 'kiln/abi/update_step.h').read_text()
+step_pattern = (re.escape('#[unsafe(no_mangle)]') + r'\s*pub unsafe extern "C" fn shroudforge_kiln_update_step\(\s*out:\s*\*mut std::ffi::c_char,'
+                r'\s*size:\s*usize,?\s*\)\s*->\s*usize\s*\{')
+if not re.search(step_pattern, src):
+    raise SystemExit('update step signature changed: shroudforge_kiln_update_step')
+if 'size_t shroudforge_kiln_update_step(char* out, size_t size);' not in step_header:
+    raise SystemExit('kiln/abi/update_step.h does not declare: shroudforge_kiln_update_step')

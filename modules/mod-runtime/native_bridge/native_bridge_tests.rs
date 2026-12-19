@@ -281,3 +281,43 @@ fn the_local_camera_follows_the_mods_runtime_access() {
     set_game_access("bridge.camera", false);
     assert_eq!(read(view.as_mut_ptr(), VIEW_VALUES), 7);
 }
+
+/// Kiln layer (kiln_guard_native_call.rs): reads address 0x10, an access violation inside this test binary.
+#[cfg(windows)]
+unsafe extern "C" fn crash(
+    _context: *mut c_void,
+    _arguments: *const NativeValue,
+    _count: usize,
+    _results: *mut NativeResults,
+) {
+    unsafe { std::ptr::read_volatile(0x10 as *const u32) };
+}
+
+/// Kiln layer (KR-4HAR): a crash in a mod's native function ends that call with the exception and the module, turns
+/// that mod's native functions off, and leaves every other mod's alone. Windows (the guard is structured exception
+/// handling); run by cargo xwin test under Wine.
+#[cfg(windows)]
+#[test]
+fn a_fault_in_a_native_function_ends_the_call_and_turns_that_mods_functions_off() {
+    let record = open_host("bridge.fault", Path::new("mods/fault")).unwrap();
+    assert_eq!(register(record, c"crash", crash, 0), 1);
+    assert_eq!(register(record, c"echo", echo, 0), 1);
+    close_registration(record, true);
+    let other = open_host("bridge.fault.other", Path::new("mods/fault-other")).unwrap();
+    assert_eq!(register(other, c"echo", echo, 0), 1);
+    close_registration(other, true);
+
+    assert_eq!(call("bridge.fault", "echo", &[]).unwrap(), Vec::new());
+    let error = call("bridge.fault", "crash", &[]).unwrap_err();
+    assert!(
+        error.starts_with("native function 'crash' faulted: exception 0xC0000005 (access violation: read of 0x10) at "),
+        "{error}"
+    );
+    assert!(error.contains(".exe+0x"), "the test binary holds the fault: {error}");
+    assert!(error.ends_with("turned this mod's native functions off for the rest of this session; the other mods run on"), "{error}");
+    // the mod's other functions are off now, with the first fault's words
+    assert_eq!(call("bridge.fault", "echo", &[]), Err(error.clone()));
+    assert_eq!(call("bridge.fault", "crash", &[]), Err(error));
+    // another mod's functions run on
+    assert_eq!(call("bridge.fault.other", "echo", &[NativeArgument::Integer(7)]).unwrap(), vec![NativeResult::Integer(7)]);
+}

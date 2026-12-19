@@ -5,6 +5,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 mod ingame;
+// Kiln layer: what the running update was doing when it stopped (kiln/abi/update_step.h).
+pub mod kiln_update_step;
 mod logging;
 mod lua;
 mod native_bridge;

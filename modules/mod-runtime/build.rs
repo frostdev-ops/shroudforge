@@ -6,6 +6,7 @@ use std::time::UNIX_EPOCH;
 
 fn main() -> std::io::Result<()> {
     generate_definitions_file()?;
+    compile_kiln_guarded_call();
 
     // does not change unless definitions change, so this may need to be changed in the future
     let now = SystemTime::now()
@@ -78,4 +79,28 @@ fn collect_lua_files(dir: &Path, out: &mut Vec<PathBuf>) -> std::io::Result<()> 
         }
     }
     Ok(())
+}
+
+/// Kiln layer (native_bridge/kiln_guard_native_call.rs): a mod's native function runs under a structured exception guard,
+/// which only C has. Windows targets only; elsewhere the function is called directly.
+fn compile_kiln_guarded_call() {
+    let source = Path::new("native_bridge").join("kiln_guarded_call.c");
+    println!("cargo:rerun-if-changed={}", source.display());
+    println!("cargo:rerun-if-env-changed=SHROUDFORGE_STATIC_CRT");
+    if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
+        return;
+    }
+    let msvc = env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc");
+    let static_crt = env::var("SHROUDFORGE_STATIC_CRT")
+        .is_ok_and(|value| matches!(value.as_str(), "1" | "true" | "yes"))
+        || env::var("CARGO_CFG_TARGET_FEATURE")
+            .unwrap_or_default()
+            .split(',')
+            .any(|feature| feature == "crt-static");
+    let mut build = cc::Build::new();
+    build.file(&source);
+    if msvc {
+        build.static_crt(static_crt);
+    }
+    build.compile("shroudforge_kiln_guarded_call");
 }
