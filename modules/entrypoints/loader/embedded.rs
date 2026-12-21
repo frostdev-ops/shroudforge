@@ -2,8 +2,8 @@
 mod pregame;
 #[cfg(any(windows, target_os = "linux"))]
 #[path = "start_updater_controller.rs"]
-// Kiln layer: only the tests start it; a host-bundled runtime never does (kiln_updater_controller)
-#[cfg_attr(not(test), allow(dead_code))]
+// Kiln layer: only the Windows tests start it; a host-bundled runtime never does (kiln_updater_controller)
+#[cfg_attr(not(all(test, windows)), allow(dead_code))]
 mod start_updater_controller;
 #[cfg(test)]
 mod tests;
