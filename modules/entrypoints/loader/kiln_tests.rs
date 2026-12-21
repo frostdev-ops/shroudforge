@@ -164,3 +164,35 @@ fn an_updater_with_post_install_steps_to_run_is_not_asked_from_inside_the_game()
     assert!(error.contains("could not start the installed updater"), "{error}");
     fs::remove_dir_all(root).unwrap();
 }
+
+/// Kiln 0.2.0-dev.33.25 (KR-2QZ6): a host-bundled runtime never starts ShroudForge's Updater controller, also when a
+/// standalone ShroudForge's Updater is installed in the game folder and its updates are on. That Updater is upstream's;
+/// its due-check queues a standalone system update (`automatic.queueUpdates`), and installing that update puts
+/// ShroudForge's own loader (1.8.5: `dbghelp.dll`) back beside Kiln's. Kiln updates the ShroudForge it bundles itself.
+#[test]
+fn a_host_bundled_runtime_never_starts_the_updaters_controller() {
+    let root = scratch();
+    fs::create_dir_all(root.join("shroudforge")).unwrap();
+    // not a program: a start that runs it fails to start it, so starting shows
+    fs::write(root.join("shroudforge/shroudforge-updater.exe"), "not a program").unwrap();
+    shroudforge_loader_config::config::update_loader(&root, |config| {
+        config["modules"]["updates"]["enabled"] = serde_json::Value::Bool(true);
+        Ok(())
+    })
+    .unwrap();
+
+    // upstream's start would run it here
+    let error = crate::start_updater_controller::start(&root).unwrap_err();
+    assert!(error.contains("could not start updater controller"), "{error}");
+
+    // Kiln's runtime does not, and says so in ShroudForge's log
+    crate::kiln_updater_controller(&root).unwrap();
+    let log = fs::read_to_string(shroudforge_loader_config::paths::current_log(&root)).unwrap_or_default();
+    assert!(log.contains("Kiln's ShroudForge does not start the Updater"), "{log}");
+
+    // and the start (shroudforge_prepare_startup) asks Kiln's function, not upstream's
+    let source = include_str!("embedded.rs");
+    assert!(source.contains("&& let Err(error) = kiln_updater_controller(&game)"));
+    assert!(!source.contains("start_updater_controller::start(&game)"));
+    fs::remove_dir_all(root).unwrap();
+}

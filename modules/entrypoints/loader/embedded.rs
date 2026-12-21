@@ -2,6 +2,8 @@
 mod pregame;
 #[cfg(any(windows, target_os = "linux"))]
 #[path = "start_updater_controller.rs"]
+// Kiln layer: only the tests start it; a host-bundled runtime never does (kiln_updater_controller)
+#[cfg_attr(not(test), allow(dead_code))]
 mod start_updater_controller;
 #[cfg(test)]
 mod tests;
@@ -127,6 +129,23 @@ fn run_hosted_migrations(root: &Path) -> Result<(), String> {
             Err(message)
         }
     }
+}
+
+/// Kiln layer (Kiln 0.2.0-dev.33.25, KR-2QZ6): a host-bundled runtime never starts ShroudForge's Updater controller
+/// (`start_updater_controller.rs`). The only Updater it could start is a standalone ShroudForge's own, upstream's build,
+/// in the same game folder. Its due-check queues a standalone system update (`automatic.queueUpdates`), and installing
+/// that update puts ShroudForge's own loader (1.8.5: `dbghelp.dll`) back in the game folder beside the host's; that
+/// loader then restores old backups over the game's files at every start. The host updates the ShroudForge it bundles itself; a standalone install is
+/// updated by opening its Updater. Without an Updater nothing changes: upstream's start ran nothing there either.
+#[cfg(any(windows, target_os = "linux"))]
+fn kiln_updater_controller(root: &Path) -> Result<(), String> {
+    if shroudforge_loader_config::paths::updater_executable(root).is_file() {
+        let _ = shroudforge_logging::append(root, 'I', "config-controller",
+            "A standalone ShroudForge's Updater is in this game folder. Kiln's ShroudForge does not start the Updater: \
+             Kiln updates its own ShroudForge, and an update that Updater queues would put its own loader back in the \
+             game folder. Open ShroudForge's Updater yourself to update that installation");
+    }
+    Ok(())
 }
 
 pub(crate) fn recycle_incompatible_game_asset_backups(
@@ -517,11 +536,12 @@ pub unsafe extern "C" fn shroudforge_prepare_startup(game: *const u16) -> bool {
         };
         let startup_result = pregame::run_startup(&game);
         // Kiln layer: nor is the Updater's controller started while its post-install steps are still to run
-        // (loader-config's kiln_updater; `run_post_install_migrations` above said so)
+        // (loader-config's kiln_updater; `run_post_install_migrations` above said so), nor ever by a host-bundled
+        // runtime (kiln_updater_controller)
         #[cfg(any(windows, target_os = "linux"))]
         if migrations_ready
             && shroudforge_loader_config::kiln_updater::pending(&game).is_none()
-            && let Err(error) = start_updater_controller::start(&game)
+            && let Err(error) = kiln_updater_controller(&game)
         {
             let _ = shroudforge_logging::append(
                 &game,
