@@ -210,20 +210,31 @@ release, nothing changes. Tests: `kiln_updater_after_install_tests` (loader-conf
 ## The Updater's controller (dev.33.25, KR-2QZ6)
 
 Upstream's runtime starts `shroudforge/shroudforge-updater.exe --controller` at every start when that file is there and
-updates are on (`start_updater_controller.rs`). The controller checks for mod and system updates on a timer and runs
-the in-game Modloader page's update actions. Next to Kiln, that Updater is a standalone ShroudForge's own, upstream's
-build: its due-check queued a standalone system update (`automatic.queueUpdates`, on by default), and installing that
-update put ShroudForge's own loader (1.8.5: `dbghelp.dll`) back in the game folder, which restored old backups over the
-game's files at every start (player report KR-2QZ6, Kiln Doctor's verify loop).
+updates are on (`start_updater_controller.rs`). The controller checks for mod and system updates on a timer and
+carries out the Updater's control actions (`control.actions` in `modloader-config.json`, `UPDATER_CONTROL_ACTIONS`).
+Next to Kiln, that Updater is a standalone ShroudForge's own, upstream's build: its due-check queued a standalone system
+update (`automatic.queueUpdates`, on by default), and installing that update put ShroudForge's own loader (1.8.5:
+`dbghelp.dll`) back in the game folder, which restored old backups over the game's files at every start (player report
+KR-2QZ6, Kiln Doctor's verify loop).
 
 The runtime's start now calls `kiln_updater_controller` instead (`embedded.rs`), which starts nothing and, with an
 Updater in the game folder, logs one `config-controller` info line saying that Kiln's ShroudForge does not start it.
-Kiln updates the runtime it bundles; a standalone installation is updated by opening its Updater. Without an Updater
-nothing changes (upstream started nothing there either), and the post-install migrations
-(`run_post_install_migrations`, the section above) are unchanged: they ask the Updater with `--request`, not the
-controller. The in-game Modloader page's update actions are carried out by that controller, so under Kiln they are
-not, the same as with Kiln's bundle alone. "Use my installed ShroudForge" runs the player's own runtime, with its own Updater behaviour. Test:
-`a_host_bundled_runtime_never_starts_the_updaters_controller` (modloader, Wine).
+Kiln updates the runtime it bundles. Without an Updater nothing changes (upstream started nothing there either), and the
+post-install migrations (`run_post_install_migrations`, the section above) are unchanged: they ask the Updater with
+`--request`, not the controller.
+
+What else the controller did, and what is left:
+- The Updater's control actions (`checkUpdates`, `queueSystemUpdate`, `installMod`, ...) written into
+  `modloader-config.json` stay unclaimed, as they always did with Kiln's bundle alone (no Updater). Nothing in
+  ShroudForge or Kiln writes them; they are for outside tools.
+- The Modloader window's Updates page does not use the controller. Kiln starts that window from the standalone
+  installation's own `shroudforge.exe --module-ui` (upstream's build, not this fork), and its buttons ask the Updater
+  directly (`--request`, `--open-window`). They still work as before: a player who checks for and installs a standalone
+  update there, or in the Updater, still puts that installation's loader back. That is the player's choice and beyond
+  this runtime.
+- "Use my installed ShroudForge" runs the player's own runtime, with its own Updater behaviour.
+
+Test: `a_host_bundled_runtime_never_starts_the_updaters_controller` (modloader, Wine).
 
 ## A working baseline that is not the source of the game files (dev.30.7)
 

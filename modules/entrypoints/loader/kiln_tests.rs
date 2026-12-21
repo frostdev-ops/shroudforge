@@ -173,7 +173,8 @@ fn an_updater_with_post_install_steps_to_run_is_not_asked_from_inside_the_game()
 fn a_host_bundled_runtime_never_starts_the_updaters_controller() {
     let root = scratch();
     fs::create_dir_all(root.join("shroudforge")).unwrap();
-    // not a program: a start that runs it fails to start it, so starting shows
+    // Not a program: any start of it fails with ERROR_BAD_EXE_FORMAT (193), so a start shows as that error and only a
+    // function that never tries to run it can return Ok
     fs::write(root.join("shroudforge/shroudforge-updater.exe"), "not a program").unwrap();
     shroudforge_loader_config::config::update_loader(&root, |config| {
         config["modules"]["updates"]["enabled"] = serde_json::Value::Bool(true);
@@ -181,14 +182,16 @@ fn a_host_bundled_runtime_never_starts_the_updaters_controller() {
     })
     .unwrap();
 
-    // upstream's start would run it here
+    // Control: upstream's start gets past its checks and asks Windows to run this very file
     let error = crate::start_updater_controller::start(&root).unwrap_err();
     assert!(error.contains("could not start updater controller"), "{error}");
+    assert!(error.contains("shroudforge-updater.exe"), "{error}");
+    assert!(error.contains("(os error 193)"), "{error}");
 
-    // Kiln's runtime does not, and says so in ShroudForge's log
+    // Kiln's runtime does not ask (Ok), and says so in ShroudForge's log
     crate::kiln_updater_controller(&root).unwrap();
     let log = fs::read_to_string(shroudforge_loader_config::paths::current_log(&root)).unwrap_or_default();
-    assert!(log.contains("Kiln's ShroudForge does not start the Updater"), "{log}");
+    assert!(log.contains("Kiln's ShroudForge does not start it"), "{log}");
 
     // and the start (shroudforge_prepare_startup) asks Kiln's function, not upstream's
     let source = include_str!("embedded.rs");

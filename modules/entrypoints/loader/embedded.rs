@@ -135,15 +135,16 @@ fn run_hosted_migrations(root: &Path) -> Result<(), String> {
 /// (`start_updater_controller.rs`). The only Updater it could start is a standalone ShroudForge's own, upstream's build,
 /// in the same game folder. Its due-check queues a standalone system update (`automatic.queueUpdates`), and installing
 /// that update puts ShroudForge's own loader (1.8.5: `dbghelp.dll`) back in the game folder beside the host's; that
-/// loader then restores old backups over the game's files at every start. The host updates the ShroudForge it bundles itself; a standalone install is
-/// updated by opening its Updater. Without an Updater nothing changes: upstream's start ran nothing there either.
+/// loader then restores old backups over the game's files at every start. The host updates the ShroudForge it bundles
+/// itself. Without an Updater nothing changes: upstream's start ran nothing there either. The `Result` keeps upstream's
+/// call site as it was; this never fails.
 #[cfg(any(windows, target_os = "linux"))]
 fn kiln_updater_controller(root: &Path) -> Result<(), String> {
     if shroudforge_loader_config::paths::updater_executable(root).is_file() {
         let _ = shroudforge_logging::append(root, 'I', "config-controller",
-            "A standalone ShroudForge's Updater is in this game folder. Kiln's ShroudForge does not start the Updater: \
-             Kiln updates its own ShroudForge, and an update that Updater queues would put its own loader back in the \
-             game folder. Open ShroudForge's Updater yourself to update that installation");
+            "A standalone ShroudForge's Updater is in this game folder. Kiln's ShroudForge does not start it, so it \
+             does not check for or queue updates while you play: Kiln updates its own ShroudForge, and an update of \
+             the standalone ShroudForge puts its own loader back in the game folder");
     }
     Ok(())
 }
