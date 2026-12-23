@@ -455,3 +455,89 @@ fn the_pass_writes_its_change_journal_with_the_packages_it_ran_without() {
     assert_ne!(fixed["contentSha256"], broken_digest, "its files changed: another digest");
     assert_eq!((&j["attempt"], &j["notApplied"]), (&json!("first"), &json!([])));
 }
+
+// Kiln review (KR-MYH9): whole startup pass editing real typed resources via Lua (`ResourceInfo::apply` called inside
+// `ChangeJournal::end_with` while the journal mutex is held): proves deadlock freedom in Wine too, verifies each edit
+// is written once to the published `.kfc`, and verifies exact member paths in `<stem>.kfc.change-journal.json`.
+#[test]
+fn the_pass_applies_edited_resources_and_journals_member_paths_without_deadlock() {
+    use kfc::container::KFCReader;
+    use kfc::guid::Guid;
+    use kfc::reflection::TypeIndex;
+
+    let game = Game::new("apply-journal");
+    let types = vec![
+        json!({
+            "index": 0, "name": "U32", "qualifiedName": "test::U32", "impactName": "U32",
+            "size": 4, "alignment": 4, "elementAlignment": 4, "fieldCount": 0,
+            "primitiveType": "UINT32", "innerType": null, "flags": "",
+            "nameHash": kfc::hash::fnv("U32"), "qualifiedHash": kfc::hash::fnv("test::U32"),
+            "impactHash": kfc::hash::fnv("U32"), "internalHash": 0
+        }),
+        json!({
+            "index": 1, "name": "Item", "qualifiedName": "test::Item", "impactName": "Item",
+            "size": 4, "alignment": 4, "elementAlignment": 4, "fieldCount": 1,
+            "primitiveType": "STRUCT", "innerType": null, "flags": "",
+            "nameHash": kfc::hash::fnv("Item"), "qualifiedHash": kfc::hash::fnv("test::Item"),
+            "impactHash": kfc::hash::fnv("Item"), "internalHash": 1,
+            "structFields": {"maxStackSize": {"name": "maxStackSize", "type": 0, "dataOffset": 0}}
+        }),
+    ];
+    let reg_json = json!({"version": "fixture", "types": types});
+    let mut registry: TypeRegistry = serde_json::from_value(reg_json.clone()).unwrap();
+    let r1 = kfc::kfc_format::resource_id_for_type(&registry, TypeIndex::new(1), Guid::from([1u8; 16]), 0).unwrap();
+    let r2 = kfc::kfc_format::resource_id_for_type(&registry, TypeIndex::new(1), Guid::from([2u8; 16]), 0).unwrap();
+    for ext in ["kfc", "kfc_resources"] {
+        fs::write(game.0.join(format!("enshrouded.{ext}")), []).unwrap();
+    }
+    let mut writer = KFCWriter::<Rc<KFCFile>, _>::new(&game.0, "enshrouded", Rc::new(serde_json::from_value::<TypeRegistry>(reg_json).unwrap()), "apply fixture").unwrap();
+    writer.write_resource(&r1, &1u32.to_le_bytes()).unwrap();
+    writer.write_resource(&r2, &2u32.to_le_bytes()).unwrap();
+    writer.finalize().unwrap();
+    registry.version = KFCFile::get_version_tag(game.0.join("enshrouded.kfc")).unwrap();
+    let cache = shroudforge_loader_config::paths::cache_dir(&game.0);
+    fs::write(cache.join("types-enshrouded.json"), serde_json::to_vec(&registry).unwrap()).unwrap();
+
+    game.package(
+        "alpha",
+        r#"
+            local t = assert(game.types.get("test::Item"))
+            for _, res in ipairs(game.assets.get_resources_by_type(t)) do
+                res.data.maxStackSize = res.data.maxStackSize + 10
+            end
+            return {}
+        "#,
+        &[],
+    );
+    game.package(
+        "beta",
+        r#"
+            local t = assert(game.types.get("test::Item"))
+            for _, res in ipairs(game.assets.get_resources_by_type(t)) do
+                if res.data.maxStackSize == 12 then
+                    res.data.maxStackSize = res.data.maxStackSize + 5
+                end
+            end
+            return {}
+        "#,
+        &["alpha"],
+    );
+
+    run_startup(&game.0).unwrap();
+
+    let mut published = KFCReader::new(&game.0, "enshrouded").unwrap().into_cursor().unwrap();
+    assert_eq!(published.read_resource(&r1).unwrap().unwrap(), 11u32.to_le_bytes());
+    assert_eq!(published.read_resource(&r2).unwrap().unwrap(), 17u32.to_le_bytes());
+
+    let j: serde_json::Value =
+        serde_json::from_slice(&fs::read(game.0.join("enshrouded.kfc.change-journal.json")).unwrap()).unwrap();
+    assert_eq!(j["truncated"], false, "{j}");
+    assert_eq!(ids(&j["packages"]), ["alpha", "beta"], "{j}");
+    assert_eq!(j["packages"][0]["changed"].as_array().unwrap().len(), 2, "{j}");
+    for c in j["packages"][0]["changed"].as_array().unwrap() {
+        assert_eq!(c["paths"], json!(["maxStackSize"]), "{j}");
+    }
+    assert_eq!(j["packages"][1]["changed"].as_array().unwrap().len(), 1, "{j}");
+    assert_eq!(j["packages"][1]["changed"][0]["guid"], r2.guid().to_string(), "{j}");
+    assert_eq!(j["packages"][1]["changed"][0]["paths"], json!(["maxStackSize"]), "{j}");
+}

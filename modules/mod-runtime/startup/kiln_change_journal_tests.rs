@@ -337,3 +337,171 @@ fn the_end_of_a_stopped_pass_encodes_only_what_a_package_is_named_on() {
     assert_eq!(doc["packages"][0]["truncated"], false, "compared whole");
     assert_eq!(doc["packages"][1]["truncated"], true);
 }
+
+// Kiln review (KR-MYH9): if unattributed overflows PACKAGE_ENTRIES (4096) and drops a resource that an earlier package
+// was named on (and a post-budget package overwrote), that earlier package must be marked truncated too so effect replay
+// cannot take its record for uncontested.
+#[test]
+fn unattributed_overflow_marks_earlier_package_truncated() {
+    let j = ChangeJournal::default();
+    let one = st(&[("maxStackSize", Value::UInt(1))]);
+    let two = st(&[("maxStackSize", Value::UInt(2))]);
+    let three = st(&[("maxStackSize", Value::UInt(3))]);
+    let hi = ResourceId::new(Guid::from([0xffu8; 16]), 0x1234_5678, 0);
+    j.begin("early", None);
+    j.end(
+        vec![Snapshot { id: hi, now: Some((two.clone(), bytes(&two))), created: false }],
+        |_| Some(bytes(&one)),
+        |_, _| Some(one.clone()),
+    );
+    j.state().spent = BUDGET + BUDGET;
+    j.state().exhausted = true;
+    j.begin("huge", None);
+    j.end(Vec::new(), |_| None, |_, _| None);
+    // 4096 smaller unattributed resources plus `hi`, so `hi` falls past `.take(PACKAGE_ENTRIES)`
+    let mut edited: Vec<(ResourceId, Vec<u8>)> = (0..PACKAGE_ENTRIES as u32)
+        .map(|n| {
+            let mut b = [0u8; 16];
+            b[0..4].copy_from_slice(&n.to_be_bytes());
+            (ResourceId::new(Guid::from(b), 0x1234_5678, 0), bytes(&two))
+        })
+        .collect();
+    edited.push((hi, bytes(&three)));
+    j.finish(edited.into_iter().map(|(rid, enc)| (rid, move || Some(enc))));
+    let doc: serde_json::Value = serde_json::from_str(&j.json("enshrouded", &"ab".repeat(32), "first", &[])).unwrap();
+    assert_eq!(doc["unattributed"]["changed"].as_array().unwrap().len(), PACKAGE_ENTRIES);
+    assert_eq!(doc["packages"][0]["truncated"], true, "dropped unattributed resource must truncate earlier package: {doc}");
+}
+
+// Kiln review (KR-MYH9): end-to-end pregame pass with real ResourceInfo::apply, ResourceInfo::edited, LuaModRunner,
+// and commit_asset_changes when the budget runs out inside a package: no deadlock, every edit is committed once to the
+// published archive, and the on-disk journal marks both the package and the record truncated with the uncompared
+// resources listed whole in `unattributed`.
+#[test]
+fn mid_package_budget_stop_with_real_apply_commits_all_edits_and_truncates_journal() {
+    use kfc::container::{KFCFile, KFCReader, KFCWriter};
+    use kfc::reflection::{TypeIndex, TypeRegistry};
+    use std::rc::Rc;
+
+    let root = std::env::temp_dir().join(format!("sf-kiln-journal-e2e-{}", uuid::Uuid::new_v4()));
+    fs::create_dir_all(root.join("mods/big/src")).unwrap();
+    for ext in ["kfc", "kfc_resources"] {
+        fs::write(root.join(format!("enshrouded.{ext}")), []).unwrap();
+    }
+    let types = vec![
+        serde_json::json!({
+            "index": 0, "name": "U32", "qualifiedName": "test::U32", "impactName": "U32",
+            "size": 4, "alignment": 4, "elementAlignment": 4, "fieldCount": 0,
+            "primitiveType": "UINT32", "innerType": null, "flags": "",
+            "nameHash": kfc::hash::fnv("U32"), "qualifiedHash": kfc::hash::fnv("test::U32"),
+            "impactHash": kfc::hash::fnv("U32"), "internalHash": 0
+        }),
+        serde_json::json!({
+            "index": 1, "name": "Item", "qualifiedName": "test::Item", "impactName": "Item",
+            "size": 4, "alignment": 4, "elementAlignment": 4, "fieldCount": 1,
+            "primitiveType": "STRUCT", "innerType": null, "flags": "",
+            "nameHash": kfc::hash::fnv("Item"), "qualifiedHash": kfc::hash::fnv("test::Item"),
+            "impactHash": kfc::hash::fnv("Item"), "internalHash": 1,
+            "structFields": {"maxStackSize": {"name": "maxStackSize", "type": 0, "dataOffset": 0}}
+        }),
+    ];
+    let reg_json = serde_json::json!({"version": "fixture", "types": types});
+    let mut registry: TypeRegistry = serde_json::from_value(reg_json.clone()).unwrap();
+    let r1 = kfc::kfc_format::resource_id_for_type(&registry, TypeIndex::new(1), Guid::from([1u8; 16]), 0).unwrap();
+    let r2 = kfc::kfc_format::resource_id_for_type(&registry, TypeIndex::new(1), Guid::from([2u8; 16]), 0).unwrap();
+    let reg_rc = Rc::new(serde_json::from_value::<TypeRegistry>(reg_json).unwrap());
+    let mut kfc_writer = KFCWriter::<Rc<KFCFile>, _>::new(&root, "enshrouded", reg_rc, "fixture").unwrap();
+    kfc_writer.write_resource(&r1, &1u32.to_le_bytes()).unwrap();
+    kfc_writer.write_resource(&r2, &2u32.to_le_bytes()).unwrap();
+    kfc_writer.finalize().unwrap();
+    registry.version = KFCFile::get_version_tag(root.join("enshrouded.kfc")).unwrap();
+    shroudforge_loader_config::config::initialize_loader_config(&root).unwrap();
+    let exe = b"test exe";
+    fs::write(root.join("enshrouded.exe"), exe).unwrap();
+    let cache = shroudforge_loader_config::paths::cache_dir(&root);
+    fs::create_dir_all(&cache).unwrap();
+    fs::write(cache.join("types-enshrouded.json"), serde_json::to_vec(&registry).unwrap()).unwrap();
+    fs::write(
+        cache.join("types-enshrouded.identity.json"),
+        serde_json::to_vec(&serde_json::json!({
+            "schemaVersion": 2,
+            "executableSha256": shroudforge_loader_config::config::revision(exe),
+            "reflectionExtractor": "kfc-a404b15cde40fc7bd43d812bb460ce40d2a9d3b1"
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    fs::write(
+        root.join("mods/big/mod.json"),
+        br#"{"id":"big","name":"Big","version":"1.0.0","capabilities":["patch"]}"#,
+    )
+    .unwrap();
+    fs::write(
+        root.join("mods/big/extended.mod.json"),
+        br#"{"schemaVersion":1,"enabled":true,"targets":["client","server"]}"#,
+    )
+    .unwrap();
+    fs::write(
+        root.join("mods/big/src/mod.lua"),
+        r#"
+            local t = assert(game.types.get("test::Item"))
+            for _, res in ipairs(game.assets.get_resources_by_type(t)) do
+                res.data.maxStackSize = res.data.maxStackSize + 10
+            end
+            return {}
+        "#,
+    )
+    .unwrap();
+
+    let journal = ChangeJournal::default();
+    // Simulate time expiring inside `big`: spent is past BUDGET, not yet marked exhausted so `end_with` runs
+    // `journal_snapshots` and stops inside `big` before encoding past the limit.
+    journal.state().spent = BUDGET + std::time::Duration::from_secs(1);
+    let root_utf8 = camino::Utf8PathBuf::from_path_buf(root.clone()).unwrap();
+    let env = mod_loader::ModEnvironment::load(&root_utf8).unwrap();
+    let args = crate::RunArgs {
+        file_name: "enshrouded".into(),
+        options: crate::RunOptions {
+            skip_cache: true,
+            force_patch: true,
+            patch: true,
+            change_journal: Some(journal.clone()),
+            phase: crate::RuntimePhase::Pregame,
+            ..Default::default()
+        },
+    };
+    let app_state = crate::session::AppState::new(env.clone(), None, args, &crate::cache::CacheDiff::new_dirty()).unwrap();
+    let runner = crate::runner::LuaModRunner::new(app_state).unwrap();
+    runner.setup(env.plan(false, crate::API_VERSION)).unwrap();
+    runner.run().unwrap();
+    assert!(journal.exhausted(), "budget stop inside `big`");
+    {
+        let app_state = runner.lua.app_data_ref::<crate::session::AppState>().unwrap();
+        // Exercises real ResourceInfo::edited() + journal_encode() (ResourceInfo::apply)
+        journal.finish(runner.journal_edited(&app_state));
+        crate::startup::commit_asset_changes::commit_asset_changes(&runner.lua, &app_state).unwrap();
+    }
+    write(&root, "enshrouded", &journal, "first", &[]).unwrap();
+
+    // Every edit reached the published archive once (neither missing nor applied twice)
+    let mut published = KFCReader::new(&root, "enshrouded").unwrap().into_cursor().unwrap();
+    assert_eq!(published.read_resource(&r1).unwrap().unwrap(), 11u32.to_le_bytes());
+    assert_eq!(published.read_resource(&r2).unwrap().unwrap(), 12u32.to_le_bytes());
+
+    // On-disk journal cannot be mistaken for a whole one
+    let doc: serde_json::Value = serde_json::from_slice(&fs::read(journal_path(&root, "enshrouded")).unwrap()).unwrap();
+    assert_eq!(doc["truncated"], true, "{doc}");
+    assert_eq!(doc["packages"][0]["truncated"], true, "{doc}");
+    assert_eq!(doc["unattributed"]["truncated"], true, "{doc}");
+    let mut un: Vec<&str> = doc["unattributed"]["changed"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["guid"].as_str().unwrap())
+        .collect();
+    un.sort_unstable();
+    let mut want = vec![r1.guid().to_string(), r2.guid().to_string()];
+    want.sort_unstable();
+    assert_eq!(un, want, "both uncompared resources listed whole in unattributed: {doc}");
+    let _ = fs::remove_dir_all(&root);
+}

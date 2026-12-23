@@ -469,6 +469,8 @@ impl ChangeJournal {
         let mut path_bytes = 0usize;
         let mut truncated = s.exhausted;
         let key = |id: &ResourceId| format!("\"guid\":\"{}\",\"typeHash\":\"{:08x}\",\"part\":{}", id.guid(), id.type_hash(), id.part_index());
+        let unattributed_cutoff = (s.unattributed.len() > PACKAGE_ENTRIES)
+            .then(|| *s.unattributed.iter().nth(PACKAGE_ENTRIES - 1).unwrap());
         let mut packages = Vec::new();
         for (i, p) in s.packages.iter().enumerate() {
             let writer = i as u32 + 1;
@@ -506,6 +508,9 @@ impl ChangeJournal {
                 let mut paths: Vec<String> = s.paths.get(id).map(|x| x.of(writer)).unwrap_or_else(|| vec![String::new()]);
                 if paths.is_empty() {
                     continue; // its change did not reach the published resource
+                }
+                if unattributed_cutoff.is_some_and(|last| *id > last && s.unattributed.contains(id)) {
+                    cut = true;
                 }
                 let set: BTreeSet<String> = paths.iter().map(|p| bounded_path(p)).collect();
                 paths = if set.contains("") || set.len() > RESOURCE_PATHS { vec![String::new()] } else { set.into_iter().collect() };
