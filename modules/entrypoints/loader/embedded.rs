@@ -29,6 +29,8 @@ pub enum LoaderError {
     Environment(String),
     #[error("pregame phase failed: {0}")]
     Pregame(String),
+    #[error("pregame phase canceled: {0}")]
+    Canceled(String),
     #[error("runtime initialization failed: {0}")]
     Runtime(String),
 }
@@ -116,7 +118,7 @@ pub fn run_post_install_migrations(root: &Path) -> Result<(), String> {
 /// `MigrateLegacyToggleKeys`, the first job it runs); without it they are converted here, the same way, before the
 /// pass. Settings without a number are not written; settings with one are written as upstream's migration writes
 /// them: read with the defaults and upstream's own updates of older settings, checked, and replaced atomically.
-fn run_hosted_migrations(root: &Path) -> Result<(), String> {
+pub(crate) fn run_hosted_migrations(root: &Path) -> Result<(), String> {
     match shroudforge_loader_config::config::migrate_legacy_toggle_key_settings(root) {
         Ok(true) => {
             let _ = shroudforge_logging::append(root, 'I', "updater",
@@ -412,6 +414,189 @@ pub unsafe extern "C" fn shroudforge_host_skip_packages(ids: *const u16) -> bool
         shroudforge_package::kiln_host_skip::HOST_SKIP.add(text.split('\n'))
     })
     .unwrap_or(false)
+}
+
+/// Kiln layer (kiln/abi/prepare_ahead.h): optional C progress callback registered for startup passes.
+pub type ShroudforgePassProgressFn = unsafe extern "C" fn(
+    stage: *const std::ffi::c_char,
+    mod_id: *const std::ffi::c_char,
+    mod_name: *const std::ffi::c_char,
+    current: u32,
+    total: u32,
+    user: *mut std::ffi::c_void,
+);
+
+/// Kiln layer (kiln/abi/prepare_ahead.h): optional C cancellation callback for `shroudforge_prepare_ahead`.
+pub type ShroudforgePassCancelFn = unsafe extern "C" fn(user: *mut std::ffi::c_void) -> bool;
+
+thread_local! {
+    static PASS_PROGRESS_CB: std::cell::RefCell<Option<shroudforge_api::PassProgress>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+pub(crate) fn current_pass_progress() -> Option<shroudforge_api::PassProgress> {
+    PASS_PROGRESS_CB.with(|slot| slot.borrow().clone())
+}
+
+fn wrap_progress_callback(
+    progress: Option<ShroudforgePassProgressFn>,
+    user: *mut std::ffi::c_void,
+) -> Option<shroudforge_api::PassProgress> {
+    let cb = progress?;
+    let user_addr = user as usize;
+    Some(shroudforge_api::PassProgress::new(
+        move |stage, mod_id, mod_name, current, total| {
+            let Ok(c_stage) = std::ffi::CString::new(stage) else { return };
+            let Ok(c_id) = std::ffi::CString::new(mod_id) else { return };
+            let Ok(c_name) = std::ffi::CString::new(mod_name) else { return };
+            let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+                cb(
+                    c_stage.as_ptr(),
+                    c_id.as_ptr(),
+                    c_name.as_ptr(),
+                    current,
+                    total,
+                    user_addr as *mut std::ffi::c_void,
+                );
+            }));
+        },
+    ))
+}
+
+fn wrap_cancel_callback(
+    cancel: Option<ShroudforgePassCancelFn>,
+    user: *mut std::ffi::c_void,
+) -> Option<shroudforge_api::PassCancel> {
+    let cb = cancel?;
+    let user_addr = user as usize;
+    Some(shroudforge_api::PassCancel::new(move || {
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
+            cb(user_addr as *mut std::ffi::c_void)
+        }))
+        .unwrap_or(false)
+    }))
+}
+
+fn write_c_reason(reason: *mut std::ffi::c_char, reason_size: usize, words: &str) {
+    if reason.is_null() || reason_size == 0 {
+        return;
+    }
+    let mut end = words.len().min(reason_size - 1);
+    while !words.is_char_boundary(end) {
+        end -= 1;
+    }
+    unsafe {
+        std::ptr::copy_nonoverlapping(words.as_ptr(), reason.cast::<u8>(), end);
+        *reason.add(end) = 0;
+    }
+}
+
+/// Kiln layer (kiln/abi/prepare_ahead.h): registers (or clears with NULL) a per-thread progress callback for
+/// `shroudforge_prepare_startup` so the host can observe `(mod_id, mod_name, n, m)` while startup preparation runs.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn shroudforge_set_pass_progress(
+    progress: Option<ShroudforgePassProgressFn>,
+    user: *mut std::ffi::c_void,
+) {
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        PASS_PROGRESS_CB.with(|slot| {
+            *slot.borrow_mut() = wrap_progress_callback(progress, user);
+        });
+    }));
+}
+
+/// Kiln layer (kiln/abi/prepare_ahead.h): runs the start's ShroudForge asset pass outside the game for an explicit
+/// game folder and target (`"enshrouded"` or `"enshrouded_server"`). Return codes:
+///  1 applied, 0 already applied / nothing to do, 2 canceled cleanly, -1 busy, -2 failed (`reason`).
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn shroudforge_prepare_ahead(
+    game: *const u16,
+    target: *const std::ffi::c_char,
+    progress: Option<ShroudforgePassProgressFn>,
+    cancel: Option<ShroudforgePassCancelFn>,
+    user: *mut std::ffi::c_void,
+    reason: *mut std::ffi::c_char,
+    reason_size: usize,
+) -> i32 {
+    fn parse_game(game: *const u16) -> Option<PathBuf> {
+        let mut length = 0usize;
+        while !game.is_null() && length < 32768 && unsafe { *game.add(length) } != 0 {
+            length += 1;
+        }
+        if length == 0 || length == 32768 {
+            return None;
+        }
+        Some(PathBuf::from(String::from_utf16_lossy(unsafe {
+            std::slice::from_raw_parts(game, length)
+        })))
+    }
+    fn parse_target<'a>(target: *const std::ffi::c_char) -> Option<&'a str> {
+        if target.is_null() {
+            return None;
+        }
+        unsafe { std::ffi::CStr::from_ptr(target) }.to_str().ok()
+    }
+    let (code, words) = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        let Some(root) = parse_game(game) else {
+            return (-2, "no game folder was given".to_owned());
+        };
+        let Some(target_str) = parse_target(target) else {
+            return (-2, "no valid UTF-8 target was given".to_owned());
+        };
+        let _ = shroudforge_logging::initialize(&root, false);
+        for id in shroudforge_package::kiln_host_skip::HOST_SKIP.seal() {
+            let _ = shroudforge_logging::append(
+                &root,
+                'I',
+                "host-skip",
+                &format!(
+                    "{id}: off in the host's profile, so it does not run this start; its files are not changed"
+                ),
+            );
+        }
+        let started = std::time::Instant::now();
+        let prog = wrap_progress_callback(progress, user);
+        let canc = wrap_cancel_callback(cancel, user);
+        match pregame::run_ahead(&root, target_str, prog, canc) {
+            pregame::AheadOutcome::Applied => {
+                let _ = shroudforge_logging::append(
+                    &root,
+                    'I',
+                    "startup-assets",
+                    &format!(
+                        "Pre-start startup asset pass completed in {} ms",
+                        started.elapsed().as_millis()
+                    ),
+                );
+                (1, String::new())
+            }
+            pregame::AheadOutcome::AlreadyApplied => (0, String::new()),
+            pregame::AheadOutcome::Canceled(why) => (2, why),
+            pregame::AheadOutcome::Busy(why) => (-1, why),
+            pregame::AheadOutcome::Failed(why) => (-2, why),
+        }
+    }))
+    .unwrap_or_else(|payload| {
+        let reason = pregame::startup_panic_reason(&*payload);
+        if let Some(root) = parse_game(game) {
+            let _ = shroudforge_logging::initialize(&root, false);
+            let _ = shroudforge_logging::append(&root, 'E', "startup-assets", &reason);
+            let _ = shroudforge_logging::append(
+                &root,
+                'I',
+                "startup-assets",
+                &pregame::startup_panic_detail(&*payload),
+            );
+            if let Some(target_str) = parse_target(target)
+                && matches!(target_str, "enshrouded" | "enshrouded_server")
+            {
+                let _ = pregame::recover_failed_startup_for(&root, target_str, &reason);
+            }
+        }
+        (-2, reason)
+    });
+    write_c_reason(reason, reason_size, &words);
+    code
 }
 
 /// Kiln layer (kiln/abi/restore_clean.h): Kiln's "Play once: Without mods". The clean copy of the game data goes back

@@ -1,6 +1,6 @@
 use super::{
     already_applied, ensure_original_gamefiles, export_pass_needed, format_report,
-    process_target_name, run_inner, startup_asset_lease,
+    process_target_name, startup_asset_lease,
 };
 use crate::LoaderError;
 use std::path::Path;
@@ -98,5 +98,11 @@ pub(crate) fn run_startup(game_directory: impl AsRef<Path>) -> Result<(), Loader
     }
 
     tracing::debug!(target: "shroudforge::startup", "Applying asset mods during early process startup");
-    run_inner(game_directory, file_name, "startup")
+    super::run_inner_with(
+        game_directory,
+        file_name,
+        "startup",
+        crate::current_pass_progress(),
+        None,
+    )
 }

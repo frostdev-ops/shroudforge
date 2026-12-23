@@ -12,8 +12,14 @@ enum Recovered {
 }
 
 pub(crate) fn recover_failed_startup(game_directory: &Path, detail: &str) -> bool {
+    let Ok(target) = process_target_name(game_directory) else {
+        return false;
+    };
+    recover_failed_startup_for(game_directory, target, detail)
+}
+
+pub(crate) fn recover_failed_startup_for(game_directory: &Path, target: &str, detail: &str) -> bool {
     let result = (|| -> Result<Recovered, LoaderError> {
-        let target = process_target_name(game_directory)?;
         let _lease = startup_asset_lease(&shroudforge_loader_config::paths::startup_asset_lock(
             game_directory,
         ))?;

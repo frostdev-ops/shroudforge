@@ -101,7 +101,7 @@ pub(super) fn failed_mod(
     server: bool,
 ) -> Option<FailedMod> {
     let error = error?;
-    if system_failure(error) {
+    if error.canceled || system_failure(error) {
         return None;
     }
     let plan = environment.plan(server, shroudforge_api::API_VERSION);
@@ -237,6 +237,7 @@ mod tests {
             mod_id: "wisp".into(),
             message: message.into(),
             io,
+            canceled: false,
         }
     }
 

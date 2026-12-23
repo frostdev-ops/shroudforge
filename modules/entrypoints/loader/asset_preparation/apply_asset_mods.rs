@@ -7,6 +7,24 @@ pub(super) fn run_inner(
     file_name: &str,
     phase: &str,
 ) -> Result<(), LoaderError> {
+    run_inner_with(game_directory, file_name, phase, None, None)
+}
+
+pub(super) fn run_inner_with(
+    game_directory: &Path,
+    file_name: &str,
+    phase: &str,
+    pass_progress: Option<shroudforge_api::PassProgress>,
+    pass_cancel: Option<shroudforge_api::PassCancel>,
+) -> Result<(), LoaderError> {
+    let is_canceled = || {
+        pass_cancel
+            .as_ref()
+            .is_some_and(shroudforge_api::PassCancel::is_canceled)
+    };
+    if is_canceled() {
+        return Err(LoaderError::Canceled("stopped before startup asset pass began".into()));
+    }
     let loader_config = shroudforge_loader_config::config::read_loader(game_directory)
         .map_err(LoaderError::Pregame)?;
     let export_enabled = loader_config
@@ -35,6 +53,9 @@ pub(super) fn run_inner(
         shroudforge_api::API_VERSION,
     )
     .map_err(LoaderError::Pregame)?;
+    if is_canceled() {
+        return Err(LoaderError::Canceled("stopped before mutating game files".into()));
+    }
     // Kiln layer: whether the game's header is what the last pass left, read before that record goes: such game files
     // are never taken for a clean copy (verify_working_baseline.rs).
     let live_is_last_output =
@@ -66,6 +87,9 @@ pub(super) fn run_inner(
         // their source is set aside and made anew from them (verify_working_baseline.rs). ShroudForge's own rule (a
         // backup of another game version) is one of those reasons.
         let mut recorded = true;
+        if is_canceled() {
+            return Err(LoaderError::Canceled("stopped before baseline check".into()));
+        }
         let baseline = shroudforge_api::check_working_baseline(game_directory, file_name, live_is_last_output);
         if let shroudforge_api::Baseline::Refuse(why) = &baseline {
             return Err(LoaderError::Pregame(format!("ShroudForge: {why}")));
@@ -151,12 +175,17 @@ pub(super) fn run_inner(
                         export_dir: None,
                         export_touches: Some(export_touches.clone()),
                         change_journal: Some(change_journal.clone()),
+                        pass_progress: pass_progress.clone(),
+                        pass_cancel: pass_cancel.clone(),
                         phase: shroudforge_api::RuntimePhase::Pregame,
                         ..Default::default()
                     },
                 },
             )
             .map_err(|error| {
+                if error.downcast_ref::<shroudforge_api::PassCanceled>().is_some() {
+                    return LoaderError::Canceled("startup asset pass canceled".into());
+                }
                 failed.replace(super::failed_mod(error.downcast_ref(), environment, server));
                 LoaderError::Pregame(error.to_string())
             })?;
@@ -206,6 +235,9 @@ pub(super) fn run_inner(
     };
     let mods = match apply_result {
         Ok(mods) => mods,
+        Err(error @ LoaderError::Canceled(_)) => {
+            return Err(error);
+        }
         Err(error) => {
             let mut record = serde_json::json!({
                 "schemaVersion": 1, "status": "failed", "phase": phase, "target": file_name,
@@ -286,5 +318,9 @@ pub(super) fn run_inner(
         &record,
     )
     .map_err(LoaderError::Pregame)?;
+    if let Some(progress) = &pass_progress {
+        let count = mods.len() as u32;
+        progress.report("done", "", "", count, count);
+    }
     Ok(())
 }

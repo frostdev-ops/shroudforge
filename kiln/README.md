@@ -565,6 +565,32 @@ shroudforge-api --lib native_bridge` under Wine (`a_fault_in_a_native_function_e
 `a_fault_in_shroudforges_own_code_goes_on_to_the_hosts_guard`, `a_fault_in_a_dlls_init_turns_that_mods_functions_off`,
 `the_guard_takes_errors_and_warnings_but_not_a_stack_overflow_a_corrupt_heap_or_a_fail_fast`).
 
+## Pre-start asset pass and pass progress (`kiln/abi/prepare_ahead.h`)
+
+A host can run the start's ShroudForge startup asset pass outside the game (before the game starts, e.g. from Kiln's
+background `cook_ahead` worker via `kiln-prepass.exe`) and observe live per-mod progress (`stage`, `mod_id`, `mod_name`,
+`n` of `m`) during both pre-start and normal startup passes:
+
+```
+int32_t shroudforge_prepare_ahead(const uint16_t* game, const char* target,
+                                  shroudforge_pass_progress_fn progress, shroudforge_pass_cancel_fn cancel,
+                                  void* user, char* reason, size_t reason_size);
+void shroudforge_set_pass_progress(shroudforge_pass_progress_fn progress, void* user);
+```
+
+- `shroudforge_prepare_ahead` runs the exact same startup pass path as `run_startup` (`phase = "startup"`, working
+  baseline check, retry-without-failed-mod, prepared stamp, change journal) for an explicit target (`"enshrouded"` or
+  `"enshrouded_server"`), so its `.kfc` and `.kfc_resources` output is byte-for-byte identical to a start-time pass and
+  reused on the next game start.
+- It refuses to run if either `enshrouded.exe` or `enshrouded_server.exe` is running in the folder, acquires the update
+  queue mutex (Windows) and startup asset lock, runs only hosted migrations (never starts standalone
+  `shroudforge-updater.exe` or its controller), checks cooperative cancellation (including a newly started game process)
+  before each mod and right before `commit_assets()`, and recovers via `recover_failed_startup_for` on error or panic.
+- Return codes: `1` applied, `0` already applied / nothing to do, `2` canceled cleanly, `-1` busy, `-2` failed
+  (`reason`). `kiln/build.sh` checks both exports; `kiln/check-contract.py` checks their Rust signatures against
+  `kiln/abi/prepare_ahead.h`.
+- Tests: `cargo test -p shroudforge-modloader --lib kiln_prepare_ahead_tests` (host and Wine).
+
 ## Merging upstream
 
 ```
