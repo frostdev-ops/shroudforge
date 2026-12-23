@@ -163,20 +163,21 @@ fn a_write_into_another_packages_creation_names_its_creator() {
 #[test]
 fn past_the_budget_what_changed_is_no_packages_and_the_record_is_truncated() {
     let j = ChangeJournal::default();
-    j.state().spent = BUDGET; // as if the comparing so far had used it all
+    j.state().spent = BUDGET - std::time::Duration::from_secs(1); // as if the comparing so far had used most of it
     let item = st(&[("maxStackSize", Value::UInt(1))]);
     let item2 = st(&[("maxStackSize", Value::UInt(2))]);
     j.begin("first", None);
     j.end(vec![snap(1, &item2, false)], |_| Some(bytes(&item)), |_, _| Some(item.clone()));
-    assert!(j.exhausted());
+    assert!(!j.exhausted(), "a compare within the budget is whole");
+    j.state().spent += BUDGET;
     j.begin("later", None);
-    j.end(vec![], |_| None, |_, _| None);
-    j.finish(vec![snap(1, &item2, false), snap(2, &item, false)], |rid| if *rid == id(2) { Some(bytes(&item)) } else { Some(bytes(&item)) });
+    j.end(vec![snap(1, &item2, false)], |_| None, |_, _| None);
+    assert!(j.exhausted());
+    j.finish([(id(1), || Some(bytes(&item2)))]);
     let doc: serde_json::Value = serde_json::from_str(&j.json("enshrouded", &"ef".repeat(32), "first", &[])).unwrap();
     assert_eq!(doc["truncated"], true);
     assert_eq!(doc["unattributed"]["truncated"], true);
-    let un = doc["unattributed"]["changed"].as_array().unwrap();
-    assert_eq!(un.len(), 0, "the first package's change was compared and named: {doc}");
+    assert_eq!(doc["unattributed"]["changed"], serde_json::json!([]), "the first package's change was compared and named: {doc}");
     assert_eq!(doc["packages"][0]["changed"][0]["paths"], serde_json::json!(["maxStackSize"]));
     // a change after the stop: no package's, whole
     let j2 = ChangeJournal::default();
@@ -184,7 +185,7 @@ fn past_the_budget_what_changed_is_no_packages_and_the_record_is_truncated() {
     j2.state().exhausted = true;
     j2.begin("late", None);
     j2.end(vec![snap(1, &item2, false)], |_| None, |_, _| None);
-    j2.finish(vec![snap(1, &item2, false)], |_| Some(bytes(&item)));
+    j2.finish([(id(1), || Some(bytes(&item2)))]);
     let doc: serde_json::Value = serde_json::from_str(&j2.json("enshrouded", &"ef".repeat(32), "first", &[])).unwrap();
     assert_eq!(doc["unattributed"]["changed"][0]["paths"], serde_json::json!([""]));
     assert_eq!(doc["packages"][0]["changed"], serde_json::json!([]));
@@ -265,4 +266,74 @@ fn the_encoding_counts_toward_the_budget_and_stops_with_it() {
     k.begin("slow", None);
     k.end_with(|| { std::thread::sleep(std::time::Duration::from_millis(20)); Vec::new() }, |_| None, |_, _| None);
     assert!(k.exhausted(), "an encoding that takes the journal past its budget stops it");
+}
+
+// Kiln bug (KR-MYH9): the budget was checked only after a whole package, so one package that edits hundreds of resources
+// took 31 s of a player's first start. It stops inside a package: no further resource is encoded, what was compared is
+// named, and the record says which packages are incomplete (Kiln's effect replay takes none of those as whole).
+#[test]
+fn the_budget_stops_the_journal_inside_a_package() {
+    let j = ChangeJournal::default();
+    let one = st(&[("maxStackSize", Value::UInt(1))]);
+    let two = st(&[("maxStackSize", Value::UInt(2))]);
+    let pulled = std::cell::Cell::new(0usize);
+    j.state().spent = BUDGET - std::time::Duration::from_millis(100);
+    j.begin("big", None);
+    j.end_with(
+        || {
+            (1..=100u8).map(|n| {
+                pulled.set(pulled.get() + 1);
+                std::thread::sleep(std::time::Duration::from_millis(10)); // encoding one resource
+                snap(n, &two, false)
+            })
+        },
+        |_| Some(bytes(&one)),
+        |_, _| Some(one.clone()),
+    );
+    assert!(j.exhausted());
+    assert!(pulled.get() < 100, "resources past the budget are not encoded: {} of 100 were", pulled.get());
+    j.begin("later", None);
+    j.end_with(|| -> Vec<Snapshot> { panic!("past the budget nothing is encoded") }, |_| None, |_, _| None);
+    let doc: serde_json::Value = serde_json::from_str(&j.json("enshrouded", &"ab".repeat(32), "first", &[])).unwrap();
+    assert_eq!(doc["packages"][0]["changed"].as_array().unwrap().len(), pulled.get(), "what was compared is named");
+    assert_eq!(doc["packages"][0]["truncated"], true, "its record is incomplete: {doc}");
+    assert_eq!(doc["packages"][1]["truncated"], true, "so is the one after it: {doc}");
+    assert_eq!(doc["truncated"], true);
+}
+
+// The pass's end after such a stop does not encode everything again (KR-MYH9: that was a second unbounded encode of every
+// edited resource): only what an earlier package is named on, to leave it out when it still holds what that package left.
+#[test]
+fn the_end_of_a_stopped_pass_encodes_only_what_a_package_is_named_on() {
+    let j = ChangeJournal::default();
+    let one = st(&[("maxStackSize", Value::UInt(1))]);
+    let two = st(&[("maxStackSize", Value::UInt(2))]);
+    let archive = |_: &ResourceId| Some(bytes(&one));
+    let decode = |_: &ResourceId, _: &[u8]| Some(one.clone());
+    j.begin("first", None);
+    j.end(vec![snap(1, &two, false), snap(2, &two, false)], archive, decode);
+    j.begin("second", None);
+    j.state().spent = BUDGET - std::time::Duration::from_millis(50);
+    // resource 3 is compared, then the time is up: 4 is left
+    let slow = [3u8, 4].into_iter().map(|n| {
+        std::thread::sleep(std::time::Duration::from_millis(80));
+        snap(n, &two, false)
+    });
+    j.end(slow, archive, decode);
+    let asked = std::cell::RefCell::new(Vec::new());
+    let encoding = |n: u8, v: &Value| {
+        let (asked, v) = (&asked, bytes(v));
+        (id(n), move || {
+            asked.borrow_mut().push(n);
+            Some(v)
+        })
+    };
+    // 1 still holds what "first" left, 2 was written again, 3 was just compared, 4 and 5 are on no record
+    j.finish([encoding(1, &two), encoding(2, &one), encoding(3, &two), encoding(4, &two), encoding(5, &two)]);
+    assert_eq!(*asked.borrow(), [1, 2], "only what a package is named on and this entrypoint did not compare");
+    let doc: serde_json::Value = serde_json::from_str(&j.json("enshrouded", &"ab".repeat(32), "first", &[])).unwrap();
+    let un: Vec<&str> = doc["unattributed"]["changed"].as_array().unwrap().iter().map(|c| c["guid"].as_str().unwrap()).collect();
+    assert_eq!(un, [id(2), id(4), id(5)].map(|r| r.guid().to_string()), "{doc}");
+    assert_eq!(doc["packages"][0]["truncated"], false, "compared whole");
+    assert_eq!(doc["packages"][1]["truncated"], true);
 }

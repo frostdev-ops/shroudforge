@@ -26,10 +26,11 @@
 //! whole resource, the member holding it), [`JOURNAL_PATH_BYTES`] of paths in all (over: whole resources).
 //!
 //! **Cost.** At each package's end every resource the pass edited so far is encoded once (the commit encodes each once at
-//! the end). Past [`BUDGET`] of that work in one pass (the encoding and the comparing, [`ChangeJournal::end_with`]), the
-//! packages after it are neither encoded nor compared: what changed after it is
-//! listed whole in `unattributed` (named as no package's) and the record says `truncated`, so it never misses a change and
-//! never makes a pass much slower than before.
+//! the end). Past [`BUDGET`] of that work in one pass (the encoding and the comparing, [`ChangeJournal::end_with`]) it
+//! stops, between two resources and so also inside a package: nothing further is encoded or compared, that package and the
+//! later ones say `truncated`, and what the record then cannot vouch for is listed whole in `unattributed` (named as no
+//! package's) at the pass's end, which looks at them for at most [`BUDGET`] more ([`ChangeJournal::finish`]). So it never
+//! misses a change and never makes a pass much slower than before.
 use kfc::{
     guid::{ContentHash, ResourceId},
     resource::value::Value,
@@ -270,6 +271,8 @@ struct Package {
     created: Vec<(ResourceId, bool)>,
     contents: Vec<ContentHash>,
     seen: HashSet<ContentHash>,
+    /// The budget ran out before all it had changed was compared: its record is incomplete (`truncated`).
+    partial: bool,
 }
 
 #[derive(Debug, Default)]
@@ -283,9 +286,12 @@ struct State {
     before: HashMap<ResourceId, Vec<u8>>,
     /// Every resource created in the pass: its creator's index and ordinal.
     creators: HashMap<ResourceId, (usize, u32)>,
-    /// The comparing so far; past BUDGET, `exhausted`: what changed after it is `unattributed`, whole.
+    /// The encoding and comparing so far; past BUDGET it stops (`exhausted`) and what it cannot vouch for then is
+    /// `unattributed`, whole.
     spent: std::time::Duration,
     exhausted: bool,
+    /// The resources compared since the last entrypoint began: what they hold is on the record.
+    compared: HashSet<ResourceId>,
     unattributed: BTreeSet<ResourceId>,
     /// Each package's files digest (`package_digest`, given by the loader before it writes the record): contentSha256.
     digests: HashMap<String, String>,
@@ -326,6 +332,7 @@ impl ChangeJournal {
         let mut s = self.state();
         s.packages.push(Package { id: id.to_owned(), version, ..Package::default() });
         s.current = Some(s.packages.len() - 1);
+        s.compared.clear(); // this entrypoint may change any of them
     }
 
     /// The running package created `id` (`explicit`: with its own GUID).
@@ -350,6 +357,7 @@ impl ChangeJournal {
 
     /// The running package's entrypoint returned: `resources` are the pass's edited resources now (`snapshot`); `archive`
     /// gives a resource's archive bytes and `decode` bytes as its value (None: not available, the whole resource).
+    /// `resources` is taken one at a time (an iterator may encode each as it is taken): past [`BUDGET`] the rest is left.
     pub fn end(
         &self,
         resources: impl IntoIterator<Item = Snapshot>,
@@ -358,13 +366,24 @@ impl ChangeJournal {
     ) {
         let mut s = self.state();
         let Some(current) = s.current.take() else { return };
-        if s.exhausted {
-            return;
-        }
         let started = std::time::Instant::now();
         let writer = current as u32 + 1;
-        for r in resources {
+        let mut resources = resources.into_iter();
+        loop {
+            if s.exhausted || s.spent + started.elapsed() > BUDGET {
+                s.packages[current].partial = true;
+                if !s.exhausted {
+                    s.exhausted = true;
+                    let spent_ms = (s.spent + started.elapsed()).as_millis() as u64;
+                    tracing::warn!(target: "shroudforge::startup", spent_ms,
+                        "The change journal stopped comparing in package {} ({}): what it and the later packages changed past that is recorded as no package's",
+                        current + 1, s.packages[current].id);
+                }
+                break;
+            }
+            let Some(r) = resources.next() else { break };
             let Some((value, bytes)) = r.now else { continue };
+            s.compared.insert(r.id);
             if r.created && s.creators.get(&r.id).is_some_and(|(by, _)| *by == current) {
                 s.before.insert(r.id, bytes); // its creator is named on it whole
                 continue;
@@ -387,14 +406,9 @@ impl ChangeJournal {
             s.before.insert(r.id, bytes);
         }
         s.spent += started.elapsed();
-        if s.spent > BUDGET {
-            s.exhausted = true;
-            tracing::warn!(target: "shroudforge::startup", spent_ms = s.spent.as_millis() as u64,
-                "The change journal stopped comparing after {} package(s): later changes are recorded as no package's", current + 1);
-        }
     }
 
-    /// [`end`](Self::end) with the edited resources encoded by `snapshots` only while the journal is within its budget, the
+    /// [`end`](Self::end) with the edited resources asked of `snapshots` only while the journal is within its budget, their
     /// encoding counted toward it (the pass calls this: encoding every edited resource after every package is most of the
     /// journal's cost). Past the budget nothing is encoded and the entrypoint is simply over.
     pub fn end_with<S: IntoIterator<Item = Snapshot>>(
@@ -407,24 +421,29 @@ impl ChangeJournal {
             return self.end(Vec::new(), archive, decode);
         }
         let started = std::time::Instant::now();
-        let resources: Vec<Snapshot> = snapshots().into_iter().collect();
+        let resources = snapshots();
         self.state().spent += started.elapsed();
         self.end(resources, archive, decode);
     }
 
-    /// The pass's end (before its commit), with its edited resources then: when the comparing stopped early, each one
-    /// whose bytes differ from what the last compared package left (or from the archive) is no package's, whole.
-    pub fn finish(&self, resources: impl IntoIterator<Item = Snapshot>, archive: impl Fn(&ResourceId) -> Option<Vec<u8>>) {
+    /// The pass's end (before its commit), when the comparing stopped early: each resource the pass edited that no compare
+    /// has seen since the last entrypoint began is no package's, whole. One an earlier package is named on is encoded and
+    /// left out when it still holds what that package left; for at most [`BUDGET`] of that, then the rest is listed
+    /// without a look (the record can over-name, never miss). `edited`: each edited resource with its encoding, which runs
+    /// only when asked.
+    pub fn finish<E: FnOnce() -> Option<Vec<u8>>>(&self, edited: impl IntoIterator<Item = (ResourceId, E)>) {
         let mut s = self.state();
         if !s.exhausted {
             return;
         }
-        for r in resources {
-            let Some((_, bytes)) = r.now else { continue };
-            // a resource created after the comparing stopped has no bytes before: no package's, besides its creator
-            let was = s.before.get(&r.id).cloned().or_else(|| if r.created { None } else { archive(&r.id) });
-            if was.as_deref() != Some(&bytes[..]) {
-                s.unattributed.insert(r.id);
+        let started = std::time::Instant::now();
+        for (id, encode) in edited {
+            if s.compared.contains(&id) {
+                continue;
+            }
+            let as_left = started.elapsed() <= BUDGET && s.before.get(&id).is_some_and(|was| encode().as_deref() == Some(&was[..]));
+            if !as_left {
+                s.unattributed.insert(id);
             }
         }
     }
@@ -453,7 +472,7 @@ impl ChangeJournal {
         let mut packages = Vec::new();
         for (i, p) in s.packages.iter().enumerate() {
             let writer = i as u32 + 1;
-            let mut cut = false;
+            let mut cut = p.partial;
             let mut room = |cut: &mut bool| {
                 if entries < TOTAL_ENTRIES {
                     entries += 1;

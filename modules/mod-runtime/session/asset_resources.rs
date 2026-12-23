@@ -95,6 +95,15 @@ impl ResourceInfo {
         Ok(())
     }
 
+    /// Kiln layer: whether `apply` would give a value (the commit writes it), without converting it (the change journal,
+    /// after it stopped comparing). A value that cannot be read counts as edited.
+    pub(crate) fn edited(&self) -> bool {
+        self.source != ResourceSource::LoadedRuntime
+            && self.value.borrow().as_ref().is_some_and(|value| {
+                self.is_dirty.get() || value.load().and_then(|value| is_dirty_lua_value(&value)).unwrap_or(true)
+            })
+    }
+
     pub fn apply(&self, lua: &mlua::Lua) -> mlua::Result<Option<Value>> {
         if self.source == ResourceSource::LoadedRuntime {
             return Ok(None);

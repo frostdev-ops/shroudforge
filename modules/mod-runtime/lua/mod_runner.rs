@@ -100,27 +100,43 @@ impl LuaModRunner {
         Ok(())
     }
 
-    /// Kiln layer: every resource the pass edited so far (a record whose value is replaced or written), as the commit
-    /// would encode it now (`ResourceInfo::apply`, no Lua runs), for the change journal. A record that cannot be encoded is
-    /// left out: the commit fails on it too.
-    pub(crate) fn journal_snapshots(&self, app_state: &AppState) -> Vec<crate::change_journal::Snapshot> {
-        let registry = app_state.type_registry().clone();
-        app_state
-            .get_cached_resources()
-            .into_iter()
-            .filter(|r| r.source_name() != "loaded-runtime")
-            .filter_map(|r| {
-                let value = r.apply(&self.lua).ok()??;
-                let r#type = kfc::kfc_format::type_for_resource(&registry, &r.resource_id)?;
-                let mut bytes = Vec::new();
-                value.write_into(&registry, r#type, &mut bytes).ok()?;
-                Some(crate::change_journal::Snapshot {
-                    id: r.resource_id,
-                    now: Some((value, bytes)),
-                    created: r.source_name() == "asset-transaction",
-                })
-            })
-            .collect()
+    /// Kiln layer: the change journal's look at the pass: every cached resource, each one the pass edited (a record whose
+    /// value is replaced or written) encoded only when the journal takes it, as it stops inside a package when its time is
+    /// up.
+    pub(crate) fn journal_snapshots<'a>(&'a self, app_state: &'a AppState) -> impl Iterator<Item = crate::change_journal::Snapshot> + 'a {
+        app_state.get_cached_resources().into_iter().filter(|r| r.source_name() != "loaded-runtime").map(move |r| {
+            crate::change_journal::Snapshot {
+                id: r.resource_id,
+                now: self.journal_encode(app_state, &r),
+                created: r.source_name() == "asset-transaction",
+            }
+        })
+    }
+
+    /// Kiln layer: the resources the commit will write, each with its encoding for when the journal asks (its end of the
+    /// pass, after it stopped comparing).
+    pub(crate) fn journal_edited<'a>(
+        &'a self,
+        app_state: &'a AppState,
+    ) -> impl Iterator<Item = (kfc::guid::ResourceId, impl FnOnce() -> Option<Vec<u8>> + 'a)> + 'a {
+        app_state.get_cached_resources().into_iter().filter(|r| r.edited()).map(move |r| {
+            (r.resource_id, move || self.journal_encode(app_state, &r).map(|(_, bytes)| bytes))
+        })
+    }
+
+    /// Kiln layer: an edited resource as the commit would encode it now (`ResourceInfo::apply`, no Lua runs); None: not
+    /// edited, or it cannot be encoded (the commit fails on it too).
+    fn journal_encode(
+        &self,
+        app_state: &AppState,
+        r: &crate::session::ResourceInfo,
+    ) -> Option<(kfc::resource::value::Value, Vec<u8>)> {
+        let registry = app_state.type_registry();
+        let value = r.apply(&self.lua).ok()??;
+        let r#type = kfc::kfc_format::type_for_resource(registry, &r.resource_id)?;
+        let mut bytes = Vec::new();
+        value.write_into(registry, r#type, &mut bytes).ok()?;
+        Some((value, bytes))
     }
 
     pub(crate) fn runtime_mod_ids(&self) -> Vec<String> {

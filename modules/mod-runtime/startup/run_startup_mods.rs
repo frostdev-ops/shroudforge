@@ -93,9 +93,7 @@ fn run_with_api(
     if let Some(journal) = app_state.change_journal()
         && journal.exhausted()
     {
-        journal.finish(runner.journal_snapshots(&app_state), |id| {
-            app_state.reader().ok()?.read_resource(id).ok().flatten()
-        });
+        journal.finish(runner.journal_edited(&app_state));
     }
 
     super::commit_asset_changes::commit_asset_changes(&runner.lua, &app_state)?;
