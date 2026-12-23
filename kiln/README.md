@@ -229,9 +229,15 @@ What else the controller did, and what is left:
   ShroudForge or Kiln writes them; they are for outside tools.
 - The Modloader window's Updates page does not use the controller. Kiln starts that window from the standalone
   installation's own `shroudforge.exe --module-ui` (upstream's build, not this fork), and its buttons ask the Updater
-  directly (`--request`, `--open-window`). They still work as before: a player who checks for and installs a standalone
-  update there, or in the Updater, still puts that installation's loader back. That is the player's choice and beyond
-  this runtime.
+  directly (`--request`, `--open-window`). While Kiln's hosted runtime runs (`kiln_system_update_guard.rs`: once at
+  startup, every 1.5 s during play, and at exit before the game closes), it cancels any running standalone system
+  update or repair (`cancel-system-update` + `run.cancelRequested`) and drops unowned queued `system` / `installer`
+  (`install-latest`, `install-staged`) entries from `shroudforge/updates/update-queue.json`, leaving `mod`, `modpack`,
+  `schematic`, `uninstall` and `maintenance` items untouched. When it blocks an entry it writes a localized warning
+  notice into `shroudforge/state.json` (`events["kiln-system-update-blocked.json"]`) so the unchanged Modloader window
+  tells the player that Kiln keeps ShroudForge up to date. With the game closed, a player who runs standalone
+  `shroudforge.exe` directly still installs through that app (Kiln does not ship its own window or Updater); Kiln
+  Doctor's check before Play and the Doctor page catch the resulting `dbghelp.dll` and offer to set it aside.
 - "Use my installed ShroudForge" runs the player's own runtime, with its own Updater behaviour.
 
 Test: `a_host_bundled_runtime_never_starts_the_updaters_controller` (modloader, Wine).

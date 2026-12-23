@@ -5,6 +5,8 @@ mod pregame;
 // Kiln layer: only the Windows tests start it; a host-bundled runtime never does (kiln_updater_controller)
 #[cfg_attr(not(all(test, windows)), allow(dead_code))]
 mod start_updater_controller;
+// Kiln layer (KR-2QZ6): cancels/drops standalone ShroudForge system installs while Kiln hosts the runtime
+mod kiln_system_update_guard;
 #[cfg(test)]
 mod tests;
 // Kiln layer: tests of the paths only a host-bundled runtime takes.
@@ -222,6 +224,8 @@ pub struct ModLoader {
     api: Option<ShroudForgeApi>,
     runtime: Option<IngameRuntime>,
     is_client: bool,
+    // Kiln layer (KR-2QZ6): cancels/drops standalone system updates during play and at exit
+    update_guard: Option<kiln_system_update_guard::PeriodicGuard>,
 }
 
 impl ModLoader {
@@ -230,11 +234,13 @@ impl ModLoader {
             api: Some(api),
             runtime: None,
             is_client,
+            update_guard: None,
         }
     }
 
     pub fn load_directory(&mut self, game: impl AsRef<Path>) -> Result<LoadReport, LoaderError> {
         let game = game.as_ref();
+        self.update_guard = Some(kiln_system_update_guard::PeriodicGuard::new(game.to_path_buf()));
         let root = game
             .to_str()
             .ok_or_else(|| LoaderError::Environment("game path is not UTF-8".into()))?;
@@ -258,8 +264,17 @@ impl ModLoader {
     }
 
     pub fn update(&mut self, delta_seconds: f64) {
+        if let Some(guard) = &mut self.update_guard {
+            guard.poll();
+        }
         if let Some(runtime) = &mut self.runtime {
             runtime.update(delta_seconds);
+        }
+    }
+
+    pub(crate) fn flush_update_guard(&mut self) {
+        if let Some(guard) = &mut self.update_guard {
+            guard.flush();
         }
     }
 }
@@ -536,6 +551,9 @@ pub unsafe extern "C" fn shroudforge_prepare_startup(game: *const u16) -> bool {
             }
         };
         let startup_result = pregame::run_startup(&game);
+        // Kiln layer (KR-2QZ6): clear stale standalone system updates and cancel any active standalone
+        // system install before the game runs, regardless of whether post-install maintenance ran.
+        let _ = kiln_system_update_guard::guard(&game);
         // Kiln layer: nor is the Updater's controller started while its post-install steps are still to run
         // (loader-config's kiln_updater; `run_post_install_migrations` above said so), nor ever by a host-bundled
         // runtime (kiln_updater_controller)
@@ -648,6 +666,7 @@ pub unsafe extern "C" fn shroudforge_create(game: *const u16) -> *mut RuntimeHan
             api: None,
             runtime: None,
             is_client,
+            update_guard: None,
         };
         loader
             .load_directory(&game)
@@ -751,7 +770,10 @@ pub unsafe extern "C" fn shroudforge_kiln_update_step(out: *mut std::ffi::c_char
 pub unsafe extern "C" fn shroudforge_destroy(handle: *mut RuntimeHandle) {
     if !handle.is_null() {
         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            drop(unsafe { Box::from_raw(handle) })
+            let mut boxed = unsafe { Box::from_raw(handle) };
+            // Kiln layer (KR-2QZ6): catch a last-second standalone system update before the game exits
+            boxed.0.flush_update_guard();
+            drop(boxed);
         }));
     }
 }
