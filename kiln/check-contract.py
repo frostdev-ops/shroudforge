@@ -69,17 +69,31 @@ if 'size_t shroudforge_kiln_update_step(char* out, size_t size);' not in step_he
 
 # Pre-start pass and live progress hook (kiln/abi/prepare_ahead.h): Rust definitions and C declarations must agree.
 ahead_header = (root / 'kiln/abi/prepare_ahead.h').read_text()
+ahead_norm = re.sub(r'\s+', ' ', ahead_header)
 ahead_pattern = (re.escape('#[unsafe(no_mangle)]') + r'\s*pub unsafe extern "C" fn shroudforge_prepare_ahead\(\s*'
                  r'game:\s*\*const u16,\s*target:\s*\*const std::ffi::c_char,\s*'
                  r'progress:\s*Option<ShroudforgePassProgressFn>,\s*cancel:\s*Option<ShroudforgePassCancelFn>,\s*'
                  r'user:\s*\*mut std::ffi::c_void,\s*reason:\s*\*mut std::ffi::c_char,\s*reason_size:\s*usize,?\s*\)\s*->\s*i32\s*\{')
 if not re.search(ahead_pattern, src):
     raise SystemExit('prepare-ahead signature changed: shroudforge_prepare_ahead')
-if 'int32_t shroudforge_prepare_ahead(' not in ahead_header:
-    raise SystemExit('kiln/abi/prepare_ahead.h does not declare: shroudforge_prepare_ahead')
+for c_decl in [
+    'typedef void (*shroudforge_pass_progress_fn)( const char* stage, const char* mod_id, const char* mod_name, uint32_t current, uint32_t total, void* user);',
+    'typedef bool (*shroudforge_pass_cancel_fn)(void* user);',
+    'int32_t shroudforge_prepare_ahead( const uint16_t* game, const char* target, shroudforge_pass_progress_fn progress, shroudforge_pass_cancel_fn cancel, void* user, char* reason, size_t reason_size);',
+    'void shroudforge_set_pass_progress(shroudforge_pass_progress_fn progress, void* user);',
+]:
+    if c_decl not in ahead_norm:
+        raise SystemExit('kiln/abi/prepare_ahead.h does not declare: ' + c_decl)
+for define, value in [
+    ('SHROUDFORGE_PREPARE_AHEAD_APPLIED', '1'),
+    ('SHROUDFORGE_PREPARE_AHEAD_ALREADY_APPLIED', '0'),
+    ('SHROUDFORGE_PREPARE_AHEAD_CANCELED', '2'),
+    ('SHROUDFORGE_PREPARE_AHEAD_BUSY', '-1'),
+    ('SHROUDFORGE_PREPARE_AHEAD_FAILED', '-2'),
+]:
+    if f'#define {define} {value}' not in ahead_header:
+        raise SystemExit(f'kiln/abi/prepare_ahead.h missing or changed define: {define} {value}')
 prog_pattern = (re.escape('#[unsafe(no_mangle)]') + r'\s*pub unsafe extern "C" fn shroudforge_set_pass_progress\(\s*'
                 r'progress:\s*Option<ShroudforgePassProgressFn>,\s*user:\s*\*mut std::ffi::c_void,?\s*\)\s*\{')
 if not re.search(prog_pattern, src):
     raise SystemExit('pass progress signature changed: shroudforge_set_pass_progress')
-if 'void shroudforge_set_pass_progress(shroudforge_pass_progress_fn progress, void* user);' not in ahead_header:
-    raise SystemExit('kiln/abi/prepare_ahead.h does not declare: shroudforge_set_pass_progress')

@@ -232,17 +232,41 @@ fn prepare_ahead_and_startup_leave_identical_kfc_and_resources_bytes_client_and_
         let outcome = run_ahead(&b.root, stem, None, None);
         assert_eq!(outcome, AheadOutcome::Applied, "stem={stem}");
 
-        // Condition 4: byte-for-byte identical .kfc and .kfc_resources!
-        assert_eq!(
-            b.kfc_bytes(),
-            a.kfc_bytes(),
-            "stem={stem}: .kfc bytes differ between prepare_ahead and run_startup"
-        );
+        // .kfc_resources must be byte-for-byte identical.
         assert_eq!(
             b.resources_bytes(),
             a.resources_bytes(),
             "stem={stem}: .kfc_resources bytes differ between prepare_ahead and run_startup"
         );
+        // .kfc must be semantically identical (upstream kfc-parser's StaticMapBuilder/HashSet order varies by SipHash
+        // even between two normal run_startup passes, so compare every parsed header/table/entry).
+        let kfc_a = KFCFile::from_path(a.root.join(format!("{stem}.kfc")), false).unwrap();
+        let kfc_b = KFCFile::from_path(b.root.join(format!("{stem}.kfc")), false).unwrap();
+        assert_eq!(kfc_b.game_version(), kfc_a.game_version(), "stem={stem}: game_version");
+        assert_eq!(kfc_b.containers().len(), kfc_a.containers().len(), "stem={stem}: containers len");
+        for (cb, ca) in kfc_b.containers().iter().zip(kfc_a.containers().iter()) {
+            assert_eq!(format!("{cb:?}"), format!("{ca:?}"), "stem={stem}: container entry");
+        }
+        assert_eq!(kfc_b.resource_chunks().len(), kfc_a.resource_chunks().len(), "stem={stem}: chunks len");
+        for (cb, ca) in kfc_b.resource_chunks().iter().zip(kfc_a.resource_chunks().iter()) {
+            assert_eq!(format!("{cb:?}"), format!("{ca:?}"), "stem={stem}: chunk entry");
+        }
+        assert_eq!(kfc_b.contents().len(), kfc_a.contents().len(), "stem={stem}: contents len");
+        for (k, va) in kfc_a.contents().iter() {
+            let vb = kfc_b.contents().get(k).expect("missing content hash in prepass kfc");
+            assert_eq!(format!("{vb:?}"), format!("{va:?}"), "stem={stem}: content entry {k:?}");
+        }
+        assert_eq!(kfc_b.resources().len(), kfc_a.resources().len(), "stem={stem}: resources len");
+        for (k, va) in kfc_a.resources().iter() {
+            let vb = kfc_b.resources().get(k).expect("missing resource id in prepass kfc");
+            assert_eq!(format!("{vb:?}"), format!("{va:?}"), "stem={stem}: resource entry {k:?}");
+        }
+        assert_eq!(kfc_b.resource_bundles().len(), kfc_a.resource_bundles().len(), "stem={stem}: bundles len");
+        for (ty, ba) in kfc_a.resource_bundles().iter() {
+            let bb = kfc_b.resource_bundles().get(ty).expect("missing bundle in prepass kfc");
+            assert_eq!(bb.internal_hash, ba.internal_hash, "stem={stem}: bundle internal_hash");
+            assert_eq!(bb.count, ba.count, "stem={stem}: bundle count");
+        }
 
         // Verify actual typed edits landed identically.
         let mut reader = KFCReader::new(&b.root, stem).unwrap().into_cursor().unwrap();
@@ -250,13 +274,22 @@ fn prepare_ahead_and_startup_leave_identical_kfc_and_resources_bytes_client_and_
         assert_eq!(reader.read_resource(&b.r2).unwrap().unwrap(), 17u32.to_le_bytes());
         drop(reader);
 
-        // Verify prepared stamp hashes and change journal packages match.
-        assert_eq!(b.stamp()["files"]["kfc"]["sha256"], a.stamp()["files"]["kfc"]["sha256"]);
-        assert_eq!(b.journal()["generation"], a.journal()["generation"]);
+        // Verify prepared stamp resources hash matches, kfc hash is self-consistent, and change journal packages match.
+        assert_eq!(
+            b.stamp()["files"]["kfc_resources"]["sha256"],
+            a.stamp()["files"]["kfc_resources"]["sha256"]
+        );
+        assert_eq!(
+            b.stamp()["files"]["kfc"]["sha256"].as_str(),
+            Some(shroudforge_loader_config::config::revision(&b.kfc_bytes()).as_str())
+        );
+        assert_eq!(b.journal()["generation"], b.stamp()["files"]["kfc"]["sha256"]);
+        assert_eq!(a.journal()["generation"], a.stamp()["files"]["kfc"]["sha256"]);
         assert_eq!(b.journal()["packages"], a.journal()["packages"]);
 
         // Calling prepare_ahead again reports AlreadyApplied without touching files.
         let record_before = b.record();
+        let kfc_before_reuse = b.kfc_bytes();
         assert_eq!(run_ahead(&b.root, stem, None, None), AheadOutcome::AlreadyApplied);
         assert_eq!(b.record(), record_before);
 
@@ -268,7 +301,7 @@ fn prepare_ahead_and_startup_leave_identical_kfc_and_resources_bytes_client_and_
             record_before,
             "stem={stem}: subsequent start must reuse the prepass record unchanged"
         );
-        assert_eq!(b.kfc_bytes(), a.kfc_bytes());
+        assert_eq!(b.kfc_bytes(), kfc_before_reuse);
         assert_eq!(b.resources_bytes(), a.resources_bytes());
     }
 }
@@ -572,6 +605,121 @@ fn unwritable_game_folder_fails_softly_without_corrupting_files() {
         use std::os::unix::fs::PermissionsExt;
         fs::set_permissions(&f.root, fs::Permissions::from_mode(0o755)).unwrap();
     }
+    assert_eq!(f.kfc_bytes(), clean_kfc);
+    assert_eq!(f.resources_bytes(), clean_res);
+}
+
+#[test]
+fn canceled_prepass_mid_lua_clears_preparing_from_state() {
+    let f = Fixture::new("cancel-mid-lua-state", "enshrouded");
+    f.add_two_mods();
+    let clean_kfc = f.kfc_bytes();
+    let clean_res = f.resources_bytes();
+
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_in_progress = stop.clone();
+    let progress = shroudforge_api::PassProgress::new(move |stage, id, _, _, _| {
+        if stage == "mod" && id == "alpha" {
+            stop_in_progress.store(true, Ordering::SeqCst);
+        }
+    });
+    let stop_check = stop.clone();
+    let cancel = shroudforge_api::PassCancel::new(move || stop_check.load(Ordering::SeqCst));
+
+    let outcome = run_ahead(&f.root, "enshrouded", Some(progress), Some(cancel));
+    assert!(matches!(outcome, AheadOutcome::Canceled(_)), "{outcome:?}");
+
+    assert_eq!(f.kfc_bytes(), clean_kfc);
+    assert_eq!(f.resources_bytes(), clean_res);
+    assert!(!shroudforge_game_assets::transaction::directory(&f.root, "enshrouded").exists());
+    // Must NEVER leave state.json assets.status == "preparing" (kiln-eml handoff refuses it).
+    let state: serde_json::Value = serde_json::from_slice(
+        &fs::read(shroudforge_loader_config::paths::state_file(&f.root)).unwrap(),
+    )
+    .unwrap();
+    assert_ne!(
+        state.pointer("/assets/status").and_then(|v| v.as_str()),
+        Some("preparing"),
+        "cooperative cancel left stale preparing in state.json: {state}"
+    );
+}
+
+#[test]
+fn canceled_prepass_during_commit_aborts_stage_and_clears_preparing() {
+    let f = Fixture::new("cancel-during-commit", "enshrouded");
+    f.add_two_mods();
+    let clean_kfc = f.kfc_bytes();
+    let clean_res = f.resources_bytes();
+
+    // Cancel right when stage == "commit" (just before writer.finalize() writes .shroudforge-stage/
+    // and commit_asset_changes checks pass_canceled() right after finalize()).
+    let stop = Arc::new(AtomicBool::new(false));
+    let stop_in_progress = stop.clone();
+    let progress = shroudforge_api::PassProgress::new(move |stage, _, _, _, _| {
+        if stage == "commit" {
+            stop_in_progress.store(true, Ordering::SeqCst);
+        }
+    });
+    let stop_check = stop.clone();
+    let cancel = shroudforge_api::PassCancel::new(move || stop_check.load(Ordering::SeqCst));
+
+    let outcome = run_ahead(&f.root, "enshrouded", Some(progress), Some(cancel));
+    assert!(matches!(outcome, AheadOutcome::Canceled(_)), "{outcome:?}");
+
+    assert_eq!(f.kfc_bytes(), clean_kfc);
+    assert_eq!(f.resources_bytes(), clean_res);
+    // Stage directory created by writer.finalize() must be aborted cleanly.
+    assert!(
+        !shroudforge_game_assets::transaction::directory(&f.root, "enshrouded").exists(),
+        "stage directory left behind after cancel during commit"
+    );
+    let state: serde_json::Value = serde_json::from_slice(
+        &fs::read(shroudforge_loader_config::paths::state_file(&f.root)).unwrap(),
+    )
+    .unwrap();
+    assert_ne!(
+        state.pointer("/assets/status").and_then(|v| v.as_str()),
+        Some("preparing"),
+        "cancel during commit left stale preparing in state.json: {state}"
+    );
+
+    // Next start applies cleanly.
+    run_startup(&f.root).unwrap();
+    let mut reader = KFCReader::new(&f.root, "enshrouded").unwrap().into_cursor().unwrap();
+    assert_eq!(reader.read_resource(&f.r1).unwrap().unwrap(), 11u32.to_le_bytes());
+    assert_eq!(reader.read_resource(&f.r2).unwrap().unwrap(), 17u32.to_le_bytes());
+}
+
+#[test]
+fn pre_update_state_is_reused_without_prepass_json_and_restore_clean_works() {
+    let f = Fixture::new("pre-update-compat", "enshrouded");
+    f.add_two_mods();
+    let clean_kfc = f.kfc_bytes();
+    let clean_res = f.resources_bytes();
+
+    // Simulate an existing 33.29 player state created by normal run_startup (no prepass.json).
+    run_startup(&f.root).unwrap();
+    let before_record = f.record();
+    assert_eq!(before_record["status"], "applied");
+    assert_eq!(f.stamp()["scheme"], "kiln-sf-prepared 3");
+    assert!(!f.root.join("kiln/state/prepass.json").exists());
+
+    // Early cancel before baseline mutation must preserve the existing applied state untouched.
+    let cancel_now = shroudforge_api::PassCancel::new(|| true);
+    let mods = shroudforge_loader_config::paths::mods_dir(&f.root);
+    fs::write(mods.join("alpha/src/mod.lua"), "return { changed = true }").unwrap();
+    let early = run_ahead(&f.root, "enshrouded", None, Some(cancel_now));
+    assert!(matches!(early, AheadOutcome::Canceled(_)), "{early:?}");
+    assert_eq!(f.record(), before_record, "early cancel must preserve prior applied state");
+    // Restore original mod.lua to verify reuse & restore_clean.
+    f.add_two_mods();
+
+    // After updating to pass-ahead, prepare_ahead sees AlreadyApplied without rewriting anything.
+    assert_eq!(run_ahead(&f.root, "enshrouded", None, None), AheadOutcome::AlreadyApplied);
+    assert_eq!(f.record(), before_record);
+
+    // Play-once without mods (shroudforge_restore_clean) still puts exact clean bytes back.
+    assert!(matches!(restore_clean(&f.root), Restore::Restored));
     assert_eq!(f.kfc_bytes(), clean_kfc);
     assert_eq!(f.resources_bytes(), clean_res);
 }

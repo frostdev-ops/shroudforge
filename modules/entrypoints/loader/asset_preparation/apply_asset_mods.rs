@@ -60,18 +60,14 @@ pub(super) fn run_inner_with(
     // are never taken for a clean copy (verify_working_baseline.rs).
     let live_is_last_output =
         shroudforge_game_assets::prepared_stamp::left_live_header(game_directory, file_name);
-    shroudforge_loader_config::config::write_document(
-        game_directory,
-        shroudforge_game_assets::documents::APPLIED,
-        &serde_json::json!({
-            "schemaVersion": 1, "status": "preparing", "target": file_name
-        }),
-    )
-    .map_err(LoaderError::Pregame)?;
     // Kiln layer: one whole pass for an environment, so that a pass that failed in one package runs
     // once more without it (retry_without_failed_mod.rs); `failed` is the package a failure is pinned on.
     let server = file_name == "enshrouded_server";
     let failed = std::cell::RefCell::new(None);
+    // Kiln layer: track whether this call wrote "preparing" / began mutating live files, so a cooperative cancel
+    // before mutation leaves prior state untouched and a cancel after mutation aborts any staged files and clears
+    // "preparing" from state.json (kiln-eml handoff refuses stale "preparing").
+    let mutated = std::cell::Cell::new(false);
     // Kiln layer: what the pass's mods use in the export folder, for the record of the pass. A retry adds to the
     // same note: what the failed attempt used is kept, which can only make the next start apply more often.
     let export_touches = shroudforge_game_assets::prepared_stamp::ExportTouches::default();
@@ -94,6 +90,18 @@ pub(super) fn run_inner_with(
         if let shroudforge_api::Baseline::Refuse(why) = &baseline {
             return Err(LoaderError::Pregame(format!("ShroudForge: {why}")));
         }
+        if is_canceled() {
+            return Err(LoaderError::Canceled("stopped before mutating game files".into()));
+        }
+        shroudforge_loader_config::config::write_document(
+            game_directory,
+            shroudforge_game_assets::documents::APPLIED,
+            &serde_json::json!({
+                "schemaVersion": 1, "status": "preparing", "target": file_name
+            }),
+        )
+        .map_err(LoaderError::Pregame)?;
+        mutated.set(true);
         // Keep the last-output proof on refusal: another start must not mistake those modded files for clean ones.
         // Once mutation is allowed, invalidate the old pass stamp before changing any game files.
         shroudforge_game_assets::prepared_stamp::forget(game_directory, file_name)
@@ -236,6 +244,28 @@ pub(super) fn run_inner_with(
     let mods = match apply_result {
         Ok(mods) => mods,
         Err(error @ LoaderError::Canceled(_)) => {
+            if mutated.get() {
+                let _ = shroudforge_game_assets::transaction::abort(game_directory, file_name);
+                let _ = shroudforge_loader_config::config::try_update_state(
+                    game_directory,
+                    std::time::Duration::from_secs(2),
+                    |state| {
+                        let is_our_preparing = state
+                            .get("assets")
+                            .is_some_and(|a| {
+                                a.get("status").and_then(serde_json::Value::as_str) == Some("preparing")
+                                    && a.get("target").and_then(serde_json::Value::as_str) == Some(file_name)
+                            });
+                        if is_our_preparing
+                            && let Some(obj) = state.as_object_mut()
+                        {
+                            obj.remove("assets");
+                            return Ok(true);
+                        }
+                        Ok(false)
+                    },
+                );
+            }
             return Err(error);
         }
         Err(error) => {
