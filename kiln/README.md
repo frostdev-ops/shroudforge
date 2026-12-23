@@ -229,15 +229,17 @@ What else the controller did, and what is left:
   ShroudForge or Kiln writes them; they are for outside tools.
 - The Modloader window's Updates page does not use the controller. Kiln starts that window from the standalone
   installation's own `shroudforge.exe --module-ui` (upstream's build, not this fork), and its buttons ask the Updater
-  directly (`--request`, `--open-window`). While Kiln's hosted runtime runs (`kiln_system_update_guard.rs`: once at
-  startup, every 1.5 s during play, and at exit before the game closes), it cancels any running standalone system
-  update or repair (`cancel-system-update` + `run.cancelRequested`) and drops unowned queued `system` / `installer`
-  (`install-latest`, `install-staged`) entries from `shroudforge/updates/update-queue.json`, leaving `mod`, `modpack`,
-  `schematic`, `uninstall` and `maintenance` items untouched. When it blocks an entry it writes a localized warning
-  notice into `shroudforge/state.json` (`events["kiln-system-update-blocked.json"]`) so the unchanged Modloader window
-  tells the player that Kiln keeps ShroudForge up to date. With the game closed, a player who runs standalone
-  `shroudforge.exe` directly still installs through that app (Kiln does not ship its own window or Updater); Kiln
-  Doctor's check before Play and the Doctor page catch the resulting `dbghelp.dll` and offer to set it aside.
+  directly (`--request`, `--open-window`). While Kiln hosts this runtime (`kiln_system_update_guard.rs`, active only
+  when `kiln-shroudforge.dll` is loaded and this module is not standalone `dbghelp.dll`: once at startup, via a
+  stat-cached non-blocking check every 1.5 s during play, and at exit before the game closes), it cancels running
+  standalone system update or repair runs (`cancel-system-update` + `run.cancelRequested`, deferring while a
+  non-cancellable step is installing), cancels only the system item(s) in a mixed run so `mod`, `modpack`, `schematic`,
+  `uninstall` and `maintenance` installs continue untouched, drops unowned queued `system` / `installer`
+  (`install-latest`, `install-staged`) entries and orphaned staged files when no worker runs, and writes one atomic
+  localized warning notice into `shroudforge/state.json` (`events["kiln-system-update-blocked.json"]`, preserving
+  damaged or locked `state.json`). With the game closed, a player who runs standalone `shroudforge.exe` directly still
+  installs through that app (Kiln does not ship its own window or Updater); Kiln Doctor's check before Play and the
+  Doctor page catch the resulting `dbghelp.dll` and offer to set it aside.
 - "Use my installed ShroudForge" runs the player's own runtime, with its own Updater behaviour.
 
 Test: `a_host_bundled_runtime_never_starts_the_updaters_controller` (modloader, Wine).
@@ -465,9 +467,11 @@ packages ran. `modules/mod-runtime/startup/kiln_change_journal.rs` keeps that re
 - creations (`session/asset_resources.rs` `add_resource_as`: explicit GUID or drawn) and contents (`create_content`) are
   noted per package, in order;
 - past 3 s of encoding and comparing in one pass (`BUDGET`, `ChangeJournal::end_with`) it stops between two resources,
-  also inside a package (0.2.0-dev.33.29; before, only after a whole package: 31 s in one player's first start): that
+  also inside a package (KR-MYH9; before, only after a whole package: 31 s in one player's first start): that
   package and the later ones say `truncated`, and whole resources go to `unattributed`. At the pass's end only what an
-  earlier package is named on is encoded again, for at most 3 s more, to leave out what still holds what it left;
+  earlier package is named on is encoded again, for at most 3 s more, to leave out what still holds what it left; if
+  `unattributed` overflows 4096 entries and drops an earlier package's resource, that earlier package is marked
+  `truncated` too;
 - the loader (`entrypoints/loader/asset_preparation/apply_asset_mods.rs`) removes `<stem>.kfc.change-journal.json` with
   the record of the pass before a pass changes the game files, and writes it after a pass succeeded, beside
   `<stem>.kfc.prepared.json`: Kiln's change journal format 2 (Kiln's `schema/sfi/eml-journal/eml-journal-2.schema.json`,

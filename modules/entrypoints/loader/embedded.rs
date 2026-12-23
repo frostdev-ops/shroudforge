@@ -240,7 +240,8 @@ impl ModLoader {
 
     pub fn load_directory(&mut self, game: impl AsRef<Path>) -> Result<LoadReport, LoaderError> {
         let game = game.as_ref();
-        self.update_guard = Some(kiln_system_update_guard::PeriodicGuard::new(game.to_path_buf()));
+        self.update_guard = kiln_system_update_guard::hosted_by_kiln()
+            .then(|| kiln_system_update_guard::PeriodicGuard::new(game.to_path_buf()));
         let root = game
             .to_str()
             .ok_or_else(|| LoaderError::Environment("game path is not UTF-8".into()))?;
@@ -551,9 +552,11 @@ pub unsafe extern "C" fn shroudforge_prepare_startup(game: *const u16) -> bool {
             }
         };
         let startup_result = pregame::run_startup(&game);
-        // Kiln layer (KR-2QZ6): clear stale standalone system updates and cancel any active standalone
-        // system install before the game runs, regardless of whether post-install maintenance ran.
-        let _ = kiln_system_update_guard::guard(&game);
+        // Kiln layer (KR-2QZ6): when Kiln hosts this runtime, clear stale standalone system updates and cancel
+        // any active standalone system install before the game runs, regardless of whether maintenance ran.
+        if kiln_system_update_guard::hosted_by_kiln() {
+            let _ = kiln_system_update_guard::guard_startup(&game);
+        }
         // Kiln layer: nor is the Updater's controller started while its post-install steps are still to run
         // (loader-config's kiln_updater; `run_post_install_migrations` above said so), nor ever by a host-bundled
         // runtime (kiln_updater_controller)

@@ -1,7 +1,10 @@
-use crate::config::{installation_lock, write_json};
+use crate::config::{installation_lock, try_installation_lock, write_json};
 use crate::read_loader_state::read_state_file;
 use serde_json::{Value, json};
-use std::path::Path;
+use std::{
+    path::Path,
+    time::{Duration, Instant},
+};
 
 pub fn update_state_section(
     root: &Path,
@@ -31,6 +34,43 @@ pub fn update_state_section(
     state["schemaVersion"] = json!(1);
     state[section] = value;
     write_json(&crate::paths::state_file(root), &state)
+}
+
+/// Kiln layer: atomically updates `state.json` under one bounded lock acquisition (returning `Ok(false)` if the lock is
+/// still held after `wait`, and `Err` without touching `state.json` if the file is unreadable or damaged). The closure
+/// returns `Ok(true)` when it modified `state` and wants it written.
+pub fn try_update_state(
+    root: &Path,
+    wait: Duration,
+    update: impl FnOnce(&mut Value) -> Result<bool, String>,
+) -> Result<bool, String> {
+    let deadline = Instant::now() + wait;
+    let _lock = loop {
+        if let Some(lock) = try_installation_lock(root)? {
+            break lock;
+        }
+        if Instant::now() >= deadline {
+            return Ok(false);
+        }
+        std::thread::sleep(Duration::from_millis(20));
+    };
+    let mut state = read_state_file(root)?;
+    if state
+        .get("schemaVersion")
+        .and_then(Value::as_u64)
+        .is_some_and(|version| version != 1)
+    {
+        return Err(format!(
+            "unsupported schemaVersion in {}",
+            crate::paths::state_file(root).display()
+        ));
+    }
+    if !update(&mut state)? {
+        return Ok(true);
+    }
+    state["schemaVersion"] = json!(1);
+    write_json(&crate::paths::state_file(root), &state)?;
+    Ok(true)
 }
 
 #[cfg(test)]

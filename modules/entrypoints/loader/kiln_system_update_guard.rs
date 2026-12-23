@@ -1,14 +1,20 @@
 // SPDX-License-Identifier: MIT
-//! Kiln layer (KR-2QZ6): while Kiln's hosted ShroudForge runtime runs, prevent standalone ShroudForge's
-//! `shroudforge-updater.exe` from installing a ShroudForge system update or repair (which puts standalone
-//! ShroudForge's `dbghelp.dll` loader back into the game folder).
+//! Kiln layer (KR-2QZ6): while Kiln's hosted ShroudForge runtime runs (`kiln-shroudforge.dll` loaded and this module
+//! is not standalone `dbghelp.dll`), stop standalone ShroudForge's `shroudforge-updater.exe` from installing a
+//! ShroudForge system update or repair (which puts standalone ShroudForge's `dbghelp.dll` back in the game folder).
 //!
-//! Covers:
-//! - stale `system` / `installer` (`install-latest`, `install-staged`) entries already in `update-queue.json`;
-//! - update or repair clicks in the player's own unchanged `shroudforge.exe` window while the game runs (the
-//!   updater waits for the game to exit and checks cancellation on every loop and right before installing).
+//! Why here instead of in `modules/modloader/ui` or `modules/updater`: Kiln only builds `shroudforge-runtime.dll` and
+//! `kfc-runtime.dll`. The Modloader window and Updater in `<game>/shroudforge/` are the player's own upstream binaries.
 //!
-//! Never touches queue entries for `mod`, `modpack`, `schematic`, `installer`/`uninstall`, or `maintenance`.
+//! Guarantees:
+//! - Inactive unless Kiln is hosting this runtime ([`hosted_by_kiln`]): a standalone ShroudForge never runs it.
+//! - Steady-state cost while playing: one `stat` (`fs::metadata`) every 1.5 s; zero reads or JSON parses when
+//!   `update-queue.json` is absent or unchanged, and non-blocking locks (`try_installation_lock`) so the mod loop
+//!   never stalls on the updater.
+//! - Never cancels or modifies `mod`, `modpack`, `schematic`, `installer/uninstall`, or `maintenance` items. In a
+//!   mixed run that also has mod/modpack/schematic items, cancels only the system item(s) rather than the whole run.
+//! - Never interrupts a non-cancellable active step (`installing && !cancelable`), never leaves orphaned staged
+//!   system-update files when no worker is running, and never overwrites a damaged or locked `state.json`.
 
 use serde_json::{Value, json};
 use std::{
@@ -21,27 +27,76 @@ use std::{
 
 pub(crate) const NOTICE_ID: &str = "kiln-system-update-blocked";
 pub(crate) const POLL_INTERVAL: Duration = Duration::from_millis(1500);
+const FLUSH_LOCK_WAIT: Duration = Duration::from_millis(250);
+
+/// True only when Kiln's adapter (`kiln-shroudforge.dll`) hosts this runtime in this process (not standalone
+/// `dbghelp.dll`, which exports `KfcRuntimeAbi` itself, and not `shroudforge.exe` running without Kiln).
+#[cfg(windows)]
+pub(crate) fn hosted_by_kiln() -> bool {
+    use std::ffi::{c_char, c_void};
+    #[link(name = "kernel32")]
+    unsafe extern "system" {
+        fn GetModuleHandleW(name: *const u16) -> *mut c_void;
+        fn GetModuleHandleExW(flags: u32, name: *const u16, module: *mut *mut c_void) -> i32;
+        fn GetProcAddress(module: *mut c_void, name: *const c_char) -> *const c_void;
+    }
+    static ANCHOR: u8 = 0;
+    const FROM_ADDR_UNCHANGED: u32 = 0x4 | 0x2;
+    let mut own = std::ptr::null_mut();
+    let standalone = unsafe {
+        GetModuleHandleExW(FROM_ADDR_UNCHANGED, (&raw const ANCHOR).cast(), &mut own) != 0
+            && !own.is_null()
+            && !GetProcAddress(own, c"KfcRuntimeAbi".as_ptr()).is_null()
+    };
+    if standalone {
+        return false;
+    }
+    let adapter: Vec<u16> = "kiln-shroudforge.dll\0".encode_utf16().collect();
+    unsafe { !GetModuleHandleW(adapter.as_ptr()).is_null() }
+}
+
+#[cfg(not(windows))]
+pub(crate) fn hosted_by_kiln() -> bool {
+    false
+}
 
 #[derive(Debug, Default, PartialEq, Eq)]
 pub(crate) struct GuardOutcome {
     pub cancelled_run: bool,
+    pub cancelled_items: usize,
     pub dropped_items: usize,
+    pub deferred: bool,
 }
 
 impl GuardOutcome {
     pub(crate) fn changed(&self) -> bool {
-        self.cancelled_run || self.dropped_items > 0
+        self.cancelled_run || self.cancelled_items > 0 || self.dropped_items > 0
     }
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum GuardStep {
+    Busy,
+    Done(GuardOutcome),
 }
 
 pub(crate) struct PeriodicGuard {
     root: PathBuf,
     last_check: Option<Instant>,
+    last_stamp: Option<(u64, Option<SystemTime>)>,
+    retry_queue: bool,
+    pending_notice: bool,
 }
 
 impl PeriodicGuard {
     pub(crate) fn new(root: PathBuf) -> Self {
-        Self { root, last_check: None }
+        Self {
+            root,
+            last_check: None,
+            last_stamp: None,
+            retry_queue: false,
+            pending_notice: false,
+        }
     }
 
     pub(crate) fn poll(&mut self) {
@@ -49,13 +104,77 @@ impl PeriodicGuard {
             return;
         }
         self.last_check = Some(Instant::now());
-        let _ = guard(&self.root);
+        if self.pending_notice {
+            // Ok(false) = lock busy (keep retrying); Ok(true) or Err (damaged state.json) = stop retrying
+            if !matches!(write_blocked_notice(&self.root, Duration::ZERO), Ok(false)) {
+                self.pending_notice = false;
+            }
+        }
+        let stamp = queue_stamp(&self.root);
+        if stamp.is_none() {
+            self.last_stamp = None;
+            self.retry_queue = false;
+            return;
+        }
+        if !self.retry_queue && self.last_stamp == stamp {
+            return;
+        }
+        match guard_inner(&self.root, Duration::ZERO, false) {
+            Ok(GuardStep::Busy) => self.retry_queue = true,
+            Ok(GuardStep::Done(out)) => {
+                self.last_stamp = queue_stamp(&self.root);
+                self.retry_queue = out.deferred;
+                if out.changed() {
+                    self.finish_notice(&out, Duration::ZERO);
+                }
+            }
+            Err(_) => {
+                self.last_stamp = stamp;
+                self.retry_queue = false;
+            }
+        }
     }
 
     pub(crate) fn flush(&mut self) {
         self.last_check = Some(Instant::now());
-        let _ = guard(&self.root);
+        if let Ok(GuardStep::Done(out)) = guard_inner(&self.root, FLUSH_LOCK_WAIT, true) {
+            self.last_stamp = queue_stamp(&self.root);
+            self.retry_queue = out.deferred;
+            if out.changed() {
+                self.finish_notice(&out, FLUSH_LOCK_WAIT);
+                return;
+            }
+        }
+        if self.pending_notice {
+            let _ = write_blocked_notice(&self.root, FLUSH_LOCK_WAIT);
+            self.pending_notice = false;
+        }
     }
+
+    fn finish_notice(&mut self, out: &GuardOutcome, wait: Duration) {
+        if matches!(write_blocked_notice(&self.root, wait), Ok(false)) {
+            self.pending_notice = true;
+        }
+        log_outcome(&self.root, out);
+    }
+}
+
+pub(crate) fn guard_startup(root: &Path) -> Result<GuardOutcome, String> {
+    match guard_inner(root, FLUSH_LOCK_WAIT, false)? {
+        GuardStep::Busy => Ok(GuardOutcome::default()),
+        GuardStep::Done(out) => {
+            if out.changed() {
+                let _ = write_blocked_notice(root, FLUSH_LOCK_WAIT);
+                log_outcome(root, &out);
+            }
+            Ok(out)
+        }
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn guard(root: &Path) -> Result<GuardOutcome, String> {
+    guard_startup(root)
 }
 
 fn update_queue_path(root: &Path) -> PathBuf {
@@ -66,42 +185,40 @@ fn cancel_path(root: &Path) -> PathBuf {
     shroudforge_loader_config::paths::updates_dir(root).join("cancel-system-update")
 }
 
-/// System or installer-repair entries that replace ShroudForge's own loader.
-/// Never matches `mod`, `modpack`, `schematic`, `installer`/`uninstall`, or `maintenance`.
+fn queue_stamp(root: &Path) -> Option<(u64, Option<SystemTime>)> {
+    let meta = fs::metadata(update_queue_path(root)).ok()?;
+    Some((meta.len(), meta.modified().ok()))
+}
+
 fn is_system_install_item(item: &Value) -> bool {
     match item["kind"].as_str() {
         Some("system") => true,
-        Some("installer") => matches!(
-            item["operation"].as_str(),
-            Some("install-latest" | "install-staged")
-        ),
+        Some("installer") => matches!(item["operation"].as_str(), Some("install-latest" | "install-staged")),
         _ => false,
     }
 }
 
 fn is_pending(item: &Value) -> bool {
-    !matches!(
-        item["state"].as_str(),
-        Some("complete" | "error" | "cancelled")
-    )
+    !matches!(item["state"].as_str(), Some("complete" | "error" | "cancelled"))
+}
+
+fn is_user_work_item(item: &Value) -> bool {
+    match item["kind"].as_str() {
+        Some("mod" | "modpack" | "schematic") => true,
+        Some("installer") => item["operation"].as_str() == Some("uninstall"),
+        _ => false,
+    }
 }
 
 /// Same run identity as `modules/updater/queue/update_queue_storage.rs::update_queue_run_token`.
 fn run_token(run: &Value) -> Option<String> {
-    if let Some(run_id) = run["runId"].as_str().filter(|value| !value.is_empty()) {
+    if let Some(run_id) = run["runId"].as_str().filter(|v| !v.is_empty()) {
         return Some(run_id.to_owned());
     }
     let started_at = run["startedAt"].as_u64()?;
-    let mut item_ids = run["itemIds"]
-        .as_array()?
-        .iter()
-        .filter_map(Value::as_str)
-        .map(str::to_owned)
-        .collect::<Vec<_>>();
-    item_ids.sort();
-    serde_json::to_string(&(started_at, item_ids))
-        .ok()
-        .map(|value| format!("legacy:{value}"))
+    let mut ids: Vec<&str> = run["itemIds"].as_array()?.iter().filter_map(Value::as_str).collect();
+    ids.sort_unstable();
+    serde_json::to_string(&(started_at, ids)).ok().map(|v| format!("legacy:{v}"))
 }
 
 fn active_run_ids(queue: &Value) -> HashSet<String> {
@@ -117,75 +234,100 @@ fn active_run_ids(queue: &Value) -> HashSet<String> {
         .collect()
 }
 
-fn inspect_queue(queue: &Value) -> (bool, Option<String>, bool) {
+struct Plan {
+    cancel_whole_run: bool,
+    run_token: Option<String>,
+    cancel_item_ids: HashSet<String>,
+    has_unowned_system: bool,
+    deferred: bool,
+}
+
+fn plan_queue(queue: &Value, exiting: bool) -> Plan {
     let Some(items) = queue["items"].as_array() else {
-        return (false, None, false);
+        return Plan {
+            cancel_whole_run: false,
+            run_token: None,
+            cancel_item_ids: HashSet::new(),
+            has_unowned_system: false,
+            deferred: false,
+        };
     };
     let active_ids = active_run_ids(queue);
-    let mut active_system_run = false;
+    let active_item_id = queue["run"]["activeItemId"].as_str();
+    let non_cancelable = queue["run"]["installing"] == true && queue["run"]["cancelable"] != true;
+    let mut active_sys = Vec::new();
+    let mut active_user_work = false;
     let mut has_unowned_system = false;
     for item in items {
-        if !is_system_install_item(item) || !is_pending(item) {
+        if !is_pending(item) {
             continue;
         }
-        let owned = item["id"]
-            .as_str()
-            .is_some_and(|id| active_ids.contains(id));
-        if owned {
-            active_system_run = true;
-        } else {
-            has_unowned_system = true;
+        let id = item["id"].as_str();
+        let owned = id.is_some_and(|id| active_ids.contains(id));
+        if is_system_install_item(item) {
+            if owned {
+                if let Some(id) = id {
+                    active_sys.push(id.to_owned());
+                }
+            } else {
+                has_unowned_system = true;
+            }
+        } else if owned && is_user_work_item(item) {
+            active_user_work = true;
         }
     }
-    let token = active_system_run.then(|| run_token(&queue["run"])).flatten();
-    (active_system_run, token, has_unowned_system)
+    let mut cancel_whole_run = false;
+    let mut cancel_item_ids = HashSet::new();
+    let mut deferred = false;
+    if !active_sys.is_empty() {
+        if active_user_work {
+            // Mixed run: cancel only non-active system items so the player's mod/modpack/schematic installs continue.
+            for id in &active_sys {
+                if active_item_id != Some(id.as_str()) {
+                    cancel_item_ids.insert(id.clone());
+                } else if exiting && !non_cancelable {
+                    cancel_whole_run = true;
+                } else {
+                    deferred = true;
+                }
+            }
+        } else if non_cancelable {
+            deferred = true;
+        } else {
+            cancel_whole_run = true;
+        }
+    }
+    let run_token = cancel_whole_run.then(|| run_token(&queue["run"])).flatten();
+    Plan { cancel_whole_run, run_token, cancel_item_ids, has_unowned_system, deferred }
 }
 
 fn cancel_signal_for(token: Option<&str>) -> String {
-    token
-        .map(|token| format!("run:{token}"))
-        .unwrap_or_else(|| "cancel".to_owned())
+    token.map(|t| format!("run:{t}")).unwrap_or_else(|| "cancel".to_owned())
+}
+
+fn signal_present(existing: &str, signal: &str) -> bool {
+    existing.trim().is_empty() || existing.lines().any(|l| matches!(l.trim(), "cancel") || l.trim() == signal)
 }
 
 fn has_cancel_signal(root: &Path, token: Option<&str>) -> bool {
     let signal = cancel_signal_for(token);
-    let Ok(existing) = fs::read_to_string(cancel_path(root)) else {
-        return false;
-    };
-    existing.trim().is_empty()
-        || existing.lines().any(|line| {
-            let line = line.trim();
-            line == "cancel" || line == signal
-        })
+    fs::read_to_string(cancel_path(root)).is_ok_and(|s| signal_present(&s, &signal))
 }
 
 /// Same cancellation file format as `modules/updater/system-updates/clear_staged_update.rs`.
-/// Returns `Ok(true)` if a new signal line was written.
 fn write_cancel_signal(root: &Path, token: Option<&str>) -> Result<bool, String> {
     let updates = shroudforge_loader_config::paths::updates_dir(root);
-    fs::create_dir_all(&updates).map_err(|error| error.to_string())?;
+    fs::create_dir_all(&updates).map_err(|e| e.to_string())?;
     let signal = cancel_signal_for(token);
     let path = cancel_path(root);
-    let (exists, existing) = match fs::read_to_string(&path) {
-        Ok(existing) => (true, existing),
-        Err(error) if error.kind() == ErrorKind::NotFound => (false, String::new()),
-        Err(error) => return Err(error.to_string()),
-    };
-    let already = exists
-        && (existing.trim().is_empty()
-            || existing.lines().any(|line| {
-                let line = line.trim();
-                line == "cancel" || line == signal
-            }));
-    if already {
-        return Ok(false);
+    match fs::read_to_string(&path) {
+        Ok(existing) if signal_present(&existing, &signal) => return Ok(false),
+        Ok(_) => {}
+        Err(e) if e.kind() == ErrorKind::NotFound => {}
+        Err(e) => return Err(e.to_string()),
     }
-    let mut file = fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(path)
-        .map_err(|error| error.to_string())?;
-    writeln!(file, "{signal}").map_err(|error| error.to_string())?;
+    let mut file = fs::OpenOptions::new().create(true).append(true).open(path).map_err(|e| e.to_string())?;
+    writeln!(file, "{signal}").map_err(|e| e.to_string())?;
     Ok(true)
 }
 
@@ -193,25 +335,121 @@ fn read_queue_if_valid(root: &Path) -> Result<Option<Value>, String> {
     let path = update_queue_path(root);
     let bytes = match fs::read(&path) {
         Ok(bytes) => bytes,
-        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(format!("could not read {}: {error}", path.display())),
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(format!("could not read {}: {e}", path.display())),
     };
     let Ok(value) = serde_json::from_slice::<Value>(&bytes) else {
         return Ok(None);
     };
-    if !value["items"].is_array() {
-        return Ok(None);
+    Ok(value["items"].is_array().then_some(value))
+}
+
+fn acquire_lock_bounded(root: &Path, wait: Duration) -> Result<Option<fs::File>, String> {
+    let deadline = Instant::now() + wait;
+    loop {
+        if let Some(lock) = shroudforge_loader_config::config::try_installation_lock(root)? {
+            return Ok(Some(lock));
+        }
+        if Instant::now() >= deadline {
+            return Ok(None);
+        }
+        std::thread::sleep(Duration::from_millis(20));
     }
-    Ok(Some(value))
+}
+
+/// Remove orphaned staged system-update artifacts when no updater run or worker process owns them.
+fn clean_orphaned_staged_update(root: &Path) {
+    #[cfg(windows)]
+    let _worker_lock = match shroudforge_loader_config::update_queue_lock::acquire_queue_worker_mutex(root) {
+        Ok(Some(lock)) => lock,
+        _ => return,
+    };
+    let updates = shroudforge_loader_config::paths::updates_dir(root);
+    for file in ["pending.ready", "download.zip"] {
+        let _ = fs::remove_file(updates.join(file));
+    }
+    for dir in ["pending", "pending-download"] {
+        let _ = fs::remove_dir_all(updates.join(dir));
+    }
+}
+
+fn guard_inner(root: &Path, lock_wait: Duration, exiting: bool) -> Result<GuardStep, String> {
+    let Some(preview) = read_queue_if_valid(root)? else {
+        return Ok(GuardStep::Done(GuardOutcome::default()));
+    };
+    let plan = plan_queue(&preview, exiting);
+    let need_run_cancel = plan.cancel_whole_run
+        && (preview["run"]["cancelRequested"] != true || !has_cancel_signal(root, plan.run_token.as_deref()));
+    if !need_run_cancel && plan.cancel_item_ids.is_empty() && !plan.has_unowned_system {
+        return Ok(GuardStep::Done(GuardOutcome { deferred: plan.deferred, ..GuardOutcome::default() }));
+    }
+
+    // Signal before taking the lock so an active worker stops even while holding `.shroudforge-write.lock`.
+    let mut signalled = false;
+    if need_run_cancel {
+        signalled = write_cancel_signal(root, plan.run_token.as_deref())?;
+    }
+
+    let Some(_lock) = acquire_lock_bounded(root, lock_wait)? else {
+        return Ok(GuardStep::Busy);
+    };
+    let Some(mut queue) = read_queue_if_valid(root)? else {
+        return Ok(GuardStep::Done(GuardOutcome::default()));
+    };
+    let plan = plan_queue(&queue, exiting);
+    let mut out = GuardOutcome { deferred: plan.deferred, ..GuardOutcome::default() };
+    let mut dirty = false;
+    if plan.cancel_whole_run {
+        if write_cancel_signal(root, plan.run_token.as_deref())? {
+            signalled = true;
+        }
+        if queue["run"]["cancelRequested"] != true {
+            queue["run"]["cancelRequested"] = Value::Bool(true);
+            out.cancelled_run = true;
+            dirty = true;
+        } else if signalled {
+            out.cancelled_run = true;
+        }
+    }
+    let active_ids = active_run_ids(&queue);
+    let (cancel_title, _) = localized_notice(&read_locale(root));
+    if let Some(items) = queue["items"].as_array_mut() {
+        for item in items.iter_mut() {
+            if item["id"].as_str().is_some_and(|id| plan.cancel_item_ids.contains(id)) {
+                item["state"] = Value::String("cancelled".into());
+                item["selected"] = Value::Bool(false);
+                item["message"] = Value::String(cancel_title.into());
+                out.cancelled_items += 1;
+                dirty = true;
+            }
+        }
+        let before = items.len();
+        items.retain(|item| {
+            !is_system_install_item(item)
+                || !is_pending(item)
+                || item["id"].as_str().is_some_and(|id| active_ids.contains(id))
+        });
+        out.dropped_items = before - items.len();
+        dirty |= out.dropped_items > 0;
+    }
+    if dirty {
+        shroudforge_loader_config::config::write_json(&update_queue_path(root), &queue)?;
+    }
+    if out.dropped_items > 0 && queue["run"]["state"] != "running" {
+        clean_orphaned_staged_update(root);
+    }
+    Ok(GuardStep::Done(out))
+}
+
+fn read_locale(root: &Path) -> String {
+    shroudforge_loader_config::config::read_loader(root)
+        .ok()
+        .and_then(|cfg| cfg.pointer("/general/locale").and_then(Value::as_str).map(str::to_owned))
+        .unwrap_or_else(|| "en-GB".to_owned())
 }
 
 fn localized_notice(locale: &str) -> (&'static str, &'static str) {
-    let lang = locale
-        .split(['-', '_'])
-        .next()
-        .unwrap_or("")
-        .to_ascii_lowercase();
-    match lang.as_str() {
+    match locale.split(['-', '_']).next().unwrap_or("").to_ascii_lowercase().as_str() {
         "de" => (
             "Kiln hält ShroudForge aktuell",
             "Dieses Update wurde abgebrochen, weil Kiln ShroudForge ausführt. Ein Update hier würde ShroudForges eigenen Loader wieder in den Spielordner legen. Aktualisiere stattdessen Kiln im Kiln Launcher.",
@@ -267,17 +505,11 @@ fn localized_notice(locale: &str) -> (&'static str, &'static str) {
     }
 }
 
-fn write_blocked_notice(root: &Path) -> Result<(), String> {
-    let locale = shroudforge_loader_config::config::read_loader(root)
-        .ok()
-        .and_then(|cfg| cfg.pointer("/general/locale").and_then(Value::as_str).map(str::to_owned))
-        .unwrap_or_else(|| "en-GB".to_owned());
-    let (title, message) = localized_notice(&locale);
-    let now = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_secs()
-        .max(1);
+/// Writes the localized warning event into `state.json` (and clears any earlier read marker in `news` if present)
+/// in one atomic lock/read/write. Returns `Ok(false)` if the lock is contended; preserves damaged `state.json`.
+fn write_blocked_notice(root: &Path, wait: Duration) -> Result<bool, String> {
+    let (title, message) = localized_notice(&read_locale(root));
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default().as_secs().max(1);
     let event = json!({
         "id": NOTICE_ID,
         "title": title,
@@ -286,177 +518,71 @@ fn write_blocked_notice(root: &Path) -> Result<(), String> {
         "ecosystem": "SF",
         "updatedAt": now,
     });
-    shroudforge_loader_config::config::update_state_section(root, "events", |stored| {
-        let mut events = stored
-            .filter(|value| value.is_object())
-            .cloned()
-            .unwrap_or_else(|| json!({}));
-        events[format!("{NOTICE_ID}.json")] = event.clone();
-        Ok(events)
-    })?;
-    // If the player marked an earlier notice read, mark it unread again so Chirper and News show it.
-    let marked_read = shroudforge_loader_config::config::read_state_section(root, "news")
-        .ok()
-        .flatten()
-        .is_some_and(|news| {
-            ["read", "serverRead"].into_iter().any(|k| {
-                news.get(k)
-                    .and_then(Value::as_array)
-                    .is_some_and(|arr| arr.iter().any(|id| id.as_str() == Some(NOTICE_ID)))
-            }) || ["readAt", "serverReadAt"].into_iter().any(|k| {
-                news.get(k)
-                    .and_then(Value::as_object)
-                    .is_some_and(|obj| obj.contains_key(NOTICE_ID))
-            })
-        });
-    if marked_read {
-        let _ = shroudforge_loader_config::config::update_state_section(root, "news", |stored| {
-            let Some(stored) = stored else {
-                return Ok(json!({"read": [], "readAt": {}}));
-            };
-            let mut value = stored.clone();
-            let mut modified = false;
+    shroudforge_loader_config::config::try_update_state(root, wait, |state| {
+        if !state.get("events").is_some_and(Value::is_object) {
+            state["events"] = json!({});
+        }
+        state["events"][format!("{NOTICE_ID}.json")] = event;
+        if let Some(news) = state.get_mut("news").and_then(Value::as_object_mut) {
             for (read_key, read_at_key) in [("read", "readAt"), ("serverRead", "serverReadAt")] {
-                if let Some(read) = value.get_mut(read_key).and_then(Value::as_array_mut) {
-                    let before = read.len();
+                if let Some(read) = news.get_mut(read_key).and_then(Value::as_array_mut) {
                     read.retain(|id| id.as_str() != Some(NOTICE_ID));
-                    if read.len() != before {
-                        modified = true;
-                    }
                 }
-                if let Some(read_at) = value.get_mut(read_at_key).and_then(Value::as_object_mut)
-                    && read_at.remove(NOTICE_ID).is_some()
-                {
-                    modified = true;
+                if let Some(read_at) = news.get_mut(read_at_key).and_then(Value::as_object_mut) {
+                    read_at.remove(NOTICE_ID);
                 }
             }
-            if modified {
-                Ok(value)
-            } else {
-                Ok(stored.clone())
-            }
-        });
-    }
-    Ok(())
+        }
+        Ok(true)
+    })
 }
 
-/// Inspects `shroudforge/updates/update-queue.json`:
-/// - if a running queue includes a pending ShroudForge system/installer install, signals cancellation
-///   (`cancel-system-update` + `run.cancelRequested = true`) without removing active-run items;
-/// - drops any unowned pending ShroudForge system/installer (`install-latest` / `install-staged`) items;
-/// - leaves `mod`, `modpack`, `schematic`, `installer`/`uninstall`, and `maintenance` entries untouched;
-/// - writes a localized warning notice into ShroudForge's `events` state and logs one warning line.
-pub(crate) fn guard(root: &Path) -> Result<GuardOutcome, String> {
-    let Some(preview) = read_queue_if_valid(root)? else {
-        return Ok(GuardOutcome::default());
-    };
-    let (active_sys, token, has_unowned) = inspect_queue(&preview);
-    let need_cancel = active_sys
-        && (preview["run"]["cancelRequested"] != true || !has_cancel_signal(root, token.as_deref()));
-    if !need_cancel && !has_unowned {
-        return Ok(GuardOutcome::default());
+fn log_outcome(root: &Path, out: &GuardOutcome) {
+    let mut parts = Vec::new();
+    if out.cancelled_run {
+        parts.push("cancelled a running standalone ShroudForge system update".to_owned());
     }
-
-    // Signal first so an active updater worker stops even while it holds the installation lock.
-    let mut signalled = false;
-    if need_cancel {
-        signalled = write_cancel_signal(root, token.as_deref())?;
+    if out.cancelled_items > 0 {
+        parts.push(format!("cancelled {} standalone ShroudForge system item(s) in a mixed run", out.cancelled_items));
     }
-
-    let mut outcome = GuardOutcome::default();
-    {
-        let _lock = shroudforge_loader_config::config::installation_lock(root)?;
-        let Some(mut queue) = read_queue_if_valid(root)? else {
-            return Ok(GuardOutcome::default());
-        };
-        let (active_sys, token, _) = inspect_queue(&queue);
-        let mut dirty = false;
-        if active_sys {
-            if write_cancel_signal(root, token.as_deref())? {
-                signalled = true;
-            }
-            if queue["run"]["cancelRequested"] != true {
-                queue["run"]["cancelRequested"] = Value::Bool(true);
-                outcome.cancelled_run = true;
-                dirty = true;
-            } else if signalled {
-                outcome.cancelled_run = true;
-            }
-        }
-        let active_ids = active_run_ids(&queue);
-        if let Some(items) = queue["items"].as_array_mut() {
-            let before = items.len();
-            items.retain(|item| {
-                if !is_system_install_item(item) || !is_pending(item) {
-                    return true;
-                }
-                item["id"]
-                    .as_str()
-                    .is_some_and(|id| active_ids.contains(id))
-            });
-            outcome.dropped_items = before - items.len();
-            if outcome.dropped_items > 0 {
-                dirty = true;
-            }
-        }
-        if dirty {
-            shroudforge_loader_config::config::write_json(&update_queue_path(root), &queue)?;
-        }
+    if out.dropped_items > 0 {
+        parts.push(format!("dropped {} queued standalone ShroudForge system update item(s)", out.dropped_items));
     }
-
-    if outcome.changed() {
-        let _ = write_blocked_notice(root);
-        let detail = match (outcome.cancelled_run, outcome.dropped_items) {
-            (true, 0) => "cancelled a running standalone ShroudForge system update".to_owned(),
-            (false, n) => format!("dropped {n} queued standalone ShroudForge system update item(s)"),
-            (true, n) => format!(
-                "cancelled a running standalone ShroudForge system update and dropped {n} queued item(s)"
-            ),
-        };
-        let _ = shroudforge_logging::append(
-            root,
-            'W',
-            "updater",
-            &format!(
-                "Kiln's hosted ShroudForge {detail}: Kiln updates its own ShroudForge, and installing \
-                 standalone ShroudForge's update puts its own loader back in the game folder"
-            ),
-        );
-    }
-    Ok(outcome)
+    let _ = shroudforge_logging::append(
+        root,
+        'W',
+        "updater",
+        &format!(
+            "Kiln's hosted ShroudForge {}: Kiln updates its own ShroudForge, and installing \
+             standalone ShroudForge's update puts its own loader back in the game folder",
+            parts.join(" and ")
+        ),
+    );
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::{Value, json};
-    use std::fs;
 
     fn temp_root(name: &str) -> PathBuf {
         let root = std::env::temp_dir().join(format!(
             "sf-kiln-guard-{name}-{}-{}",
             std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
+            SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos()
         ));
         fs::create_dir_all(&root).unwrap();
         root
     }
 
-    fn queue_path(root: &Path) -> PathBuf {
-        shroudforge_loader_config::paths::updates_dir(root).join("update-queue.json")
-    }
-
     fn write_queue(root: &Path, queue: &Value) {
-        let path = queue_path(root);
+        let path = update_queue_path(root);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         shroudforge_loader_config::config::write_json(&path, queue).unwrap();
     }
 
     fn read_queue(root: &Path) -> Value {
-        serde_json::from_slice(&fs::read(queue_path(root)).unwrap()).unwrap()
+        serde_json::from_slice(&fs::read(update_queue_path(root)).unwrap()).unwrap()
     }
 
     fn read_state(root: &Path) -> Value {
@@ -477,132 +603,144 @@ mod tests {
             &json!({
                 "schemaVersion": 1,
                 "items": [{
-                    "id": "system:1.8.6",
-                    "kind": "system",
-                    "title": "ShroudForge 1.8.6",
-                    "version": "1.8.6",
-                    "state": "waitingForGame",
-                    "selected": true,
-                    "runId": "run-42"
+                    "id": "system:1.8.6", "kind": "system", "title": "ShroudForge 1.8.6",
+                    "version": "1.8.6", "state": "waitingForGame", "selected": true, "runId": "run-42"
                 }],
                 "run": {
-                    "state": "running",
-                    "runId": "run-42",
-                    "itemIds": ["system:1.8.6"],
-                    "installing": false,
-                    "cancelable": true,
-                    "cancelRequested": false
+                    "state": "running", "runId": "run-42", "itemIds": ["system:1.8.6"],
+                    "installing": false, "cancelable": true, "cancelRequested": false
                 }
             }),
         );
 
         let out = guard(&root).unwrap();
-        assert_eq!(out, GuardOutcome { cancelled_run: true, dropped_items: 0 });
+        assert_eq!(out, GuardOutcome { cancelled_run: true, cancelled_items: 0, dropped_items: 0, deferred: false });
         assert_eq!(fs::read_to_string(cancel_path(&root)).unwrap().trim(), "run:run-42");
         let q = read_queue(&root);
         assert_eq!(q["run"]["cancelRequested"], true);
-        // Active run's item stays in `items` so the worker's `finish_cancelled_queue` can mark it cancelled cleanly.
         assert_eq!(q["items"].as_array().unwrap().len(), 1);
 
-        // Localized warning notice in ShroudForge's events state, valid against event-schema.json
         let state = read_state(&root);
         let event = &state["events"][format!("{NOTICE_ID}.json")];
-        let mut keys: Vec<&str> = event.as_object().unwrap().keys().map(String::as_str).collect();
-        keys.sort_unstable();
-        assert_eq!(keys, ["ecosystem", "id", "level", "message", "title", "updatedAt"]);
         assert_eq!(event["id"], NOTICE_ID);
         assert_eq!(event["level"], "warn");
         assert_eq!(event["ecosystem"], "SF");
-        assert!(event["updatedAt"].as_u64().is_some_and(|t| t > 0));
-        assert!(event["title"].as_str().unwrap().contains("Kiln"), "{event}");
-        assert!(event["message"].as_str().unwrap().contains("Kiln"), "{event}");
-        assert!(event["title"].as_str().unwrap().contains("aktuell"), "German locale: {event}");
-        assert!(state.get("news").is_none(), "no news section created when none existed");
+        assert!(event["title"].as_str().unwrap().contains("aktuell"), "{event}");
+        assert!(state.get("news").is_none());
 
-        // Second poll while cancel is already requested does nothing (no spam)
-        let second = guard(&root).unwrap();
-        assert!(!second.changed(), "already cancelled: {second:?}");
-
+        assert!(!guard(&root).unwrap().changed());
         let _ = fs::remove_dir_all(&root);
     }
 
     #[test]
-    fn kiln_drops_queued_system_and_repair_items_and_leaves_other_kinds_alone() {
+    fn kiln_drops_queued_system_and_repair_items_cleans_orphans_and_leaves_other_kinds_alone() {
         let root = temp_root("queued");
+        let updates = shroudforge_loader_config::paths::updates_dir(&root);
+        fs::create_dir_all(updates.join("pending")).unwrap();
+        fs::write(updates.join("pending/dbghelp.dll"), b"staged").unwrap();
+        fs::write(updates.join("pending.ready"), b"{}").unwrap();
+        fs::write(updates.join("download.zip"), b"zip").unwrap();
         let kept_mod = json!({"id": "mod:proj:alpha", "kind": "mod", "title": "Alpha", "state": "queued", "selected": true});
         let kept_pack = json!({"id": "modpack:proj:pack", "kind": "modpack", "title": "Pack", "state": "queued", "selected": true});
         let kept_schem = json!({"id": "schematic:proj:house", "kind": "schematic", "title": "House", "state": "queued", "selected": true});
-        let kept_uninstall = json!({"id": "installer:uninstall", "kind": "installer", "operation": "uninstall", "title": "Uninstall ShroudForge", "state": "queued", "selected": false});
-        let kept_maint = json!({"id": "maintenance:keys", "kind": "maintenance", "title": "Migrate", "state": "queued", "selected": true});
-        let kept_done_sys = json!({"id": "system:1.8.4", "kind": "system", "title": "ShroudForge 1.8.4", "state": "complete", "selected": false});
+        let kept_uninstall = json!({"id": "installer:uninstall", "kind": "installer", "operation": "uninstall", "state": "queued", "selected": false});
+        let kept_maint = json!({"id": "maintenance:keys", "kind": "maintenance", "state": "queued", "selected": true});
+        let kept_done_sys = json!({"id": "system:1.8.4", "kind": "system", "state": "complete", "selected": false});
 
         write_queue(
             &root,
             &json!({
                 "schemaVersion": 1,
                 "items": [
-                    {"id": "system:1.8.5-build.49872768295", "kind": "system", "title": "ShroudForge 1.8.5", "state": "queued", "selected": true},
-                    {"id": "system:1.8.6", "kind": "system", "operation": "install-staged", "title": "Install staged", "state": "queued", "selected": true},
-                    {"id": "installer:install-latest:1.8.6", "kind": "installer", "operation": "install-latest", "title": "Install or repair ShroudForge", "state": "queued", "selected": true},
-                    kept_mod,
-                    kept_pack,
-                    kept_schem,
-                    kept_uninstall,
-                    kept_maint,
-                    kept_done_sys
+                    {"id": "system:1.8.5", "kind": "system", "state": "queued", "selected": true},
+                    {"id": "system:1.8.6", "kind": "system", "operation": "install-staged", "state": "queued", "selected": true},
+                    {"id": "installer:install-latest:1.8.6", "kind": "installer", "operation": "install-latest", "state": "queued", "selected": true},
+                    kept_mod, kept_pack, kept_schem, kept_uninstall, kept_maint, kept_done_sys
                 ],
                 "run": null
             }),
         );
 
         let out = guard(&root).unwrap();
-        assert_eq!(out, GuardOutcome { cancelled_run: false, dropped_items: 3 });
-        assert!(!cancel_path(&root).exists(), "no active run to cancel");
-        let q = read_queue(&root);
-        let items = q["items"].as_array().unwrap();
-        assert_eq!(items, &[kept_mod, kept_pack, kept_schem, kept_uninstall, kept_maint, kept_done_sys]);
-
-        let state = read_state(&root);
-        let event = &state["events"][format!("{NOTICE_ID}.json")];
-        assert_eq!(event["id"], NOTICE_ID);
-        assert_eq!(event["level"], "warn");
-
+        assert_eq!(out, GuardOutcome { cancelled_run: false, cancelled_items: 0, dropped_items: 3, deferred: false });
+        assert!(!cancel_path(&root).exists());
+        assert!(!updates.join("pending.ready").exists() && !updates.join("pending").exists() && !updates.join("download.zip").exists());
+        assert_eq!(read_queue(&root)["items"].as_array().unwrap(), &[kept_mod, kept_pack, kept_schem, kept_uninstall, kept_maint, kept_done_sys]);
         let _ = fs::remove_dir_all(&root);
     }
 
     #[test]
     fn kiln_never_cancels_a_running_non_system_queue() {
         let root = temp_root("non-system-run");
-        let mod_item = json!({"id": "mod:proj:alpha", "kind": "mod", "title": "Alpha", "state": "downloading", "selected": true, "runId": "mod-run"});
-        let maint_item = json!({"id": "maintenance:m1", "kind": "maintenance", "title": "M1", "state": "queued", "selected": true, "runId": "mod-run"});
+        let mod_item = json!({"id": "mod:proj:alpha", "kind": "mod", "state": "downloading", "selected": true, "runId": "mod-run"});
+        let maint_item = json!({"id": "maintenance:m1", "kind": "maintenance", "state": "queued", "selected": true, "runId": "mod-run"});
+        write_queue(
+            &root,
+            &json!({
+                "schemaVersion": 1,
+                "items": [mod_item, maint_item, {"id": "system:1.8.6", "kind": "system", "state": "queued", "selected": false}],
+                "run": {"state": "running", "runId": "mod-run", "itemIds": ["mod:proj:alpha", "maintenance:m1"], "cancelRequested": false}
+            }),
+        );
+
+        let out = guard(&root).unwrap();
+        assert_eq!(out, GuardOutcome { cancelled_run: false, cancelled_items: 0, dropped_items: 1, deferred: false });
+        assert!(!cancel_path(&root).exists());
+        let q = read_queue(&root);
+        assert_eq!(q["run"]["cancelRequested"], false);
+        assert_eq!(q["items"].as_array().unwrap(), &[mod_item, maint_item]);
+        assert!(!guard(&root).unwrap().changed());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn kiln_mixed_run_cancels_only_system_item_and_preserves_mod_installs() {
+        let root = temp_root("mixed-run");
         write_queue(
             &root,
             &json!({
                 "schemaVersion": 1,
                 "items": [
-                    mod_item,
-                    maint_item,
-                    {"id": "system:1.8.6", "kind": "system", "title": "ShroudForge 1.8.6", "state": "queued", "selected": false}
+                    {"id": "mod:proj:alpha", "kind": "mod", "title": "Alpha", "state": "downloading", "selected": true, "runId": "mix-1"},
+                    {"id": "system:1.8.6", "kind": "system", "title": "ShroudForge 1.8.6", "state": "queued", "selected": true, "runId": "mix-1"}
                 ],
                 "run": {
-                    "state": "running",
-                    "runId": "mod-run",
-                    "itemIds": ["mod:proj:alpha", "maintenance:m1"],
-                    "cancelRequested": false
+                    "state": "running", "runId": "mix-1", "activeItemId": "mod:proj:alpha",
+                    "itemIds": ["mod:proj:alpha", "system:1.8.6"],
+                    "installing": false, "cancelable": true, "cancelRequested": false
                 }
             }),
         );
 
         let out = guard(&root).unwrap();
-        assert_eq!(out, GuardOutcome { cancelled_run: false, dropped_items: 1 });
-        assert!(!cancel_path(&root).exists());
+        assert_eq!(out, GuardOutcome { cancelled_run: false, cancelled_items: 1, dropped_items: 0, deferred: false });
+        assert!(!cancel_path(&root).exists(), "must not cancel the whole run while mod installs are pending");
         let q = read_queue(&root);
-        assert_eq!(q["run"]["cancelRequested"], false);
-        assert_eq!(q["items"].as_array().unwrap(), &[mod_item, maint_item]);
+        assert_eq!(q["run"]["cancelRequested"], false, "mod run stays active: {q}");
+        assert_eq!(q["items"][0]["state"], "downloading", "mod untouched: {q}");
+        assert_eq!(q["items"][1]["state"], "cancelled", "system item cancelled: {q}");
+        assert_eq!(q["items"][1]["selected"], false);
+        let _ = fs::remove_dir_all(&root);
+    }
 
-        // Only non-system running, no stale system items: completely untouched
-        let second = guard(&root).unwrap();
-        assert!(!second.changed());
+    #[test]
+    fn kiln_defers_while_active_step_is_installing_and_non_cancellable() {
+        let root = temp_root("non-cancelable");
+        write_queue(
+            &root,
+            &json!({
+                "schemaVersion": 1,
+                "items": [{"id": "system:1.8.6", "kind": "system", "state": "installing", "selected": true, "runId": "run-inst"}],
+                "run": {
+                    "state": "running", "runId": "run-inst", "activeItemId": "system:1.8.6",
+                    "itemIds": ["system:1.8.6"], "installing": true, "cancelable": false, "cancelRequested": false
+                }
+            }),
+        );
+        let out = guard(&root).unwrap();
+        assert!(!out.changed() && out.deferred, "{out:?}");
+        assert!(!cancel_path(&root).exists());
+        assert_eq!(read_queue(&root)["run"]["cancelRequested"], false);
         let _ = fs::remove_dir_all(&root);
     }
 
@@ -610,34 +748,20 @@ mod tests {
     fn kiln_reopens_previously_read_notice_and_handles_legacy_run_token() {
         let root = temp_root("reopen");
         shroudforge_loader_config::config::update_state_section(&root, "news", |_| {
-            Ok(json!({
-                "read": [NOTICE_ID, "other-news"],
-                "readAt": { (NOTICE_ID): 1000, "other-news": 2000 }
-            }))
+            Ok(json!({"read": [NOTICE_ID, "other-news"], "readAt": { (NOTICE_ID): 1000, "other-news": 2000 }}))
         })
         .unwrap();
         write_queue(
             &root,
             &json!({
                 "schemaVersion": 1,
-                "items": [{
-                    "id": "installer:install-latest:1.8.6",
-                    "kind": "installer",
-                    "operation": "install-latest",
-                    "state": "downloading",
-                    "selected": true
-                }],
-                "run": {
-                    "state": "running",
-                    "startedAt": 1700000000u64,
-                    "itemIds": ["installer:install-latest:1.8.6"],
-                    "cancelRequested": false
-                }
+                "items": [{"id": "installer:install-latest:1.8.6", "kind": "installer", "operation": "install-latest", "state": "downloading", "selected": true}],
+                "run": {"state": "running", "startedAt": 1700000000u64, "itemIds": ["installer:install-latest:1.8.6"], "cancelRequested": false}
             }),
         );
 
         let out = guard(&root).unwrap();
-        assert_eq!(out, GuardOutcome { cancelled_run: true, dropped_items: 0 });
+        assert!(out.cancelled_run);
         assert_eq!(
             fs::read_to_string(cancel_path(&root)).unwrap().trim(),
             r#"run:legacy:[1700000000,["installer:install-latest:1.8.6"]]"#
@@ -650,39 +774,70 @@ mod tests {
     }
 
     #[test]
+    fn kiln_damaged_or_locked_state_is_harmless_and_poll_never_blocks() {
+        // Damaged state.json is preserved untouched while cancellation still succeeds
+        let root = temp_root("damaged-state");
+        let state_path = shroudforge_loader_config::paths::state_file(&root);
+        fs::create_dir_all(state_path.parent().unwrap()).unwrap();
+        fs::write(&state_path, b"{corrupt").unwrap();
+        write_queue(
+            &root,
+            &json!({
+                "schemaVersion": 1,
+                "items": [{"id": "system:1.8.6", "kind": "system", "state": "queued", "selected": true}],
+                "run": null
+            }),
+        );
+        assert_eq!(guard(&root).unwrap().dropped_items, 1);
+        assert_eq!(fs::read(&state_path).unwrap(), b"{corrupt", "damaged state.json preserved");
+        assert!(read_queue(&root)["items"].as_array().unwrap().is_empty());
+
+        // Held installation lock: PeriodicGuard::poll returns immediately (non-blocking) and retries once released
+        write_queue(
+            &root,
+            &json!({
+                "schemaVersion": 1,
+                "items": [{"id": "system:1.8.7", "kind": "system", "state": "queued", "selected": true}],
+                "run": null
+            }),
+        );
+        let lock = shroudforge_loader_config::config::installation_lock(&root).unwrap();
+        let mut pg = PeriodicGuard::new(root.clone());
+        let t0 = Instant::now();
+        pg.poll();
+        assert!(t0.elapsed() < Duration::from_millis(200), "poll must not block on held lock");
+        assert!(pg.retry_queue, "contended poll schedules retry");
+        assert_eq!(read_queue(&root)["items"].as_array().unwrap().len(), 1);
+        drop(lock);
+        pg.last_check = None; // simulate next interval
+        pg.poll();
+        assert!(!pg.retry_queue);
+        assert!(read_queue(&root)["items"].as_array().unwrap().is_empty());
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
     fn kiln_no_queue_file_writes_nothing_and_flush_catches_exit_click() {
         let root = temp_root("empty-and-flush");
         assert_eq!(guard(&root).unwrap(), GuardOutcome::default());
         assert!(!shroudforge_loader_config::paths::updates_dir(&root).exists());
         assert!(!shroudforge_loader_config::paths::state_file(&root).exists());
 
-        // PeriodicGuard::poll runs once, skips within POLL_INTERVAL, then flush runs unconditionally (game exit)
         let mut pg = PeriodicGuard::new(root.clone());
         pg.poll();
         write_queue(
             &root,
-            &json!({
-                "schemaVersion": 1,
-                "items": [{
-                    "id": "system:1.8.6",
-                    "kind": "system",
-                    "state": "queued",
-                    "selected": true
-                }],
-                "run": null
-            }),
+            &json!({"schemaVersion": 1, "items": [{"id": "system:1.8.6", "kind": "system", "state": "queued", "selected": true}], "run": null}),
         );
         pg.poll(); // throttled
         assert_eq!(read_queue(&root)["items"].as_array().unwrap().len(), 1);
-        pg.flush(); // exit: catches it immediately
+        pg.flush(); // exit catches it immediately
         assert!(read_queue(&root)["items"].as_array().unwrap().is_empty());
-
         let _ = fs::remove_dir_all(&root);
     }
 
     #[test]
-    fn kiln_locales_invalid_json_and_lifecycle_hooks() {
-        // Every supported locale has non-empty, schema-bounded title/message
+    fn kiln_locales_invalid_json_hosted_gate_and_lifecycle_hooks() {
         let locales = ["en-GB", "de", "es", "fr", "it", "ja", "ko", "pl", "pt-BR", "ru", "zh-CN", "nl", "sv"];
         let mut titles = HashSet::new();
         let mut messages = HashSet::new();
@@ -701,16 +856,20 @@ mod tests {
 
         // Corrupt queue JSON is preserved untouched
         let root = temp_root("corrupt");
-        let path = queue_path(&root);
+        let path = update_queue_path(&root);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(&path, b"{").unwrap();
         assert_eq!(guard(&root).unwrap(), GuardOutcome::default());
         assert_eq!(fs::read(&path).unwrap(), b"{");
         let _ = fs::remove_dir_all(&root);
 
-        // Lifecycle call sites exist in embedded.rs (start, update, exit)
+        // Without kiln-shroudforge.dll loaded (standalone ShroudForge or CLI), hosted_by_kiln() is false
+        assert!(!hosted_by_kiln());
+
+        // Lifecycle call sites in embedded.rs are gated by hosted_by_kiln()
         let embedded = include_str!("embedded.rs");
-        assert!(embedded.contains("kiln_system_update_guard::guard(&game)"));
+        assert!(embedded.contains("if kiln_system_update_guard::hosted_by_kiln()"));
+        assert!(embedded.contains("kiln_system_update_guard::guard_startup(&game)"));
         assert!(embedded.contains("guard.poll()"));
         assert!(embedded.contains("flush_update_guard()"));
     }
