@@ -18,6 +18,8 @@ pub struct PregameModError {
     /// the package's. Read from the error itself, so it holds whatever language the system's message
     /// is in, and for I/O errors without an OS code (a short read of a replaced archive).
     pub io: bool,
+    /// True when the pass stopped cooperatively on host cancellation (`kiln/abi/prepare_ahead.h`), never a mod fault.
+    pub canceled: bool,
 }
 
 impl PregameModError {
@@ -26,6 +28,16 @@ impl PregameModError {
             mod_id: mod_id.to_owned(),
             message: error.to_string(),
             io: has_io_error(&error),
+            canceled: false,
+        }
+    }
+
+    pub(crate) fn canceled() -> Self {
+        Self {
+            mod_id: String::new(),
+            message: "startup asset pass canceled".to_owned(),
+            io: false,
+            canceled: true,
         }
     }
 }

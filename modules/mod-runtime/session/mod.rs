@@ -80,6 +80,9 @@ pub struct AppConfig {
     export_touches: Option<shroudforge_game_assets::prepared_stamp::ExportTouches>,
     // Kiln layer: the pregame pass's change journal (RunOptions::change_journal)
     change_journal: Option<crate::change_journal::ChangeJournal>,
+    // Kiln layer: live per-mod progress and cooperative cancel (kiln/abi/prepare_ahead.h)
+    pass_progress: Option<crate::PassProgress>,
+    pass_cancel: Option<crate::PassCancel>,
 }
 
 bitflags! {
@@ -134,6 +137,21 @@ impl AppState {
     #[inline]
     pub fn change_journal(&self) -> Option<&crate::change_journal::ChangeJournal> {
         self.config.change_journal.as_ref()
+    }
+
+    /// Kiln layer: live per-mod progress observer for a startup pass.
+    #[inline]
+    pub fn pass_progress(&self) -> Option<&crate::PassProgress> {
+        self.config.pass_progress.as_ref()
+    }
+
+    /// Kiln layer: true when the host asked a pre-start pass to stop cleanly.
+    #[inline]
+    pub fn pass_canceled(&self) -> bool {
+        self.config
+            .pass_cancel
+            .as_ref()
+            .is_some_and(crate::PassCancel::is_canceled)
     }
 
     #[inline]

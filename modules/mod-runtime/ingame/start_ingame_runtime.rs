@@ -51,6 +51,8 @@ impl IngameRuntime {
                     // Kiln layer: runtime mods' exports are not the pregame pass's
                     export_touches: None,
                     change_journal: None,
+                    pass_progress: None,
+                    pass_cancel: None,
                 },
             },
             &CacheDiff::new_dirty(),

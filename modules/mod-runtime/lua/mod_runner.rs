@@ -51,37 +51,50 @@ impl LuaModRunner {
     /// A panic in an entrypoint goes on, naming the package (`PregameModPanic`).
     pub fn run(&self) -> Result<(), crate::PregameModError> {
         let app_state = self.lua.app_data_ref::<AppState>().unwrap();
+        let runnable: Vec<(String, String, String)> = self
+            .state
+            .mods()
+            .values()
+            .filter(|r#mod| {
+                // Runtime mods may export files during play. Export permission does
+                // not make their entrypoints safe to execute during asset preparation.
+                if !r#mod.info().requires_pregame() {
+                    return false;
+                }
+                let has_patch_capability = r#mod.info().capabilities.contains(&Capability::Patch);
+                let has_export_capability = r#mod.info().capabilities.contains(&Capability::Export);
+                has_patch_capability && app_state.has_feature(AppFeatures::PATCH)
+                    || has_export_capability && app_state.has_feature(AppFeatures::EXPORT)
+            })
+            .map(|r#mod| {
+                let info = r#mod.info();
+                (info.id.clone(), info.name.clone(), info.version.to_string())
+            })
+            .collect();
+        let total = runnable.len() as u32;
 
-        for r#mod in self.state.mods().values() {
-            // Runtime mods may export files during play. Export permission does
-            // not make their entrypoints safe to execute during asset preparation.
-            if !r#mod.info().requires_pregame() {
-                continue;
-            }
-            let has_patch_capability = r#mod.info().capabilities.contains(&Capability::Patch);
-            let has_export_capability = r#mod.info().capabilities.contains(&Capability::Export);
-            let should_run = has_patch_capability && app_state.has_feature(AppFeatures::PATCH)
-                || has_export_capability && app_state.has_feature(AppFeatures::EXPORT);
-
-            if !should_run {
-                continue;
+        for (index, (mod_id, mod_name, mod_version)) in runnable.into_iter().enumerate() {
+            if app_state.pass_canceled() {
+                return Err(crate::PregameModError::canceled());
             }
 
             debug!(
-                mod_id = r#mod.info().id,
-                mod_name = r#mod.info().name,
+                mod_id = %mod_id,
+                mod_name = %mod_name,
                 "Running mod",
             );
 
             // a Rust panic in it goes on to the loader with the package's name (`PregameModPanic`)
-            let info = r#mod.info();
+            if let Some(progress) = app_state.pass_progress() {
+                progress.report("mod", &mod_id, &mod_name, (index + 1) as u32, total);
+            }
             // Kiln layer: what the pass is asked to change while this entrypoint runs is this package's
             let journal = app_state.change_journal().cloned();
             if let Some(journal) = &journal {
-                journal.begin(&info.id, Some(info.version.to_string()));
+                journal.begin(&mod_id, Some(mod_version));
             }
-            let ran = crate::PregameModPanic::name_package(&info.id, &info.name, || {
-                self.state.require_mod(&info.id, &self.lua)
+            let ran = crate::PregameModPanic::name_package(&mod_id, &mod_name, || {
+                self.state.require_mod(&mod_id, &self.lua)
             });
             if let Some(journal) = &journal {
                 let registry = app_state.type_registry().clone();
@@ -94,7 +107,7 @@ impl LuaModRunner {
                     },
                 );
             }
-            ran.map_err(|error| crate::PregameModError::new(&info.id, error))?;
+            ran.map_err(|error| crate::PregameModError::new(&mod_id, error))?;
         }
 
         Ok(())

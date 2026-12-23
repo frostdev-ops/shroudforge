@@ -112,6 +112,58 @@ impl RuntimePhase {
     }
 }
 
+/// Kiln layer: live progress observer for a startup asset pass (`kiln/abi/prepare_ahead.h`).
+#[derive(Clone)]
+pub struct PassProgress(Arc<dyn Fn(&str, &str, &str, u32, u32) + Send + Sync>);
+
+impl PassProgress {
+    pub fn new(f: impl Fn(&str, &str, &str, u32, u32) + Send + Sync + 'static) -> Self {
+        Self(Arc::new(f))
+    }
+
+    pub fn report(&self, stage: &str, mod_id: &str, mod_name: &str, current: u32, total: u32) {
+        (self.0)(stage, mod_id, mod_name, current, total);
+    }
+}
+
+impl std::fmt::Debug for PassProgress {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("PassProgress(..)")
+    }
+}
+
+/// Kiln layer: cooperative cancellation check for a pre-start asset pass (`kiln/abi/prepare_ahead.h`).
+#[derive(Clone)]
+pub struct PassCancel(Arc<dyn Fn() -> bool + Send + Sync>);
+
+impl PassCancel {
+    pub fn new(f: impl Fn() -> bool + Send + Sync + 'static) -> Self {
+        Self(Arc::new(f))
+    }
+
+    pub fn is_canceled(&self) -> bool {
+        (self.0)()
+    }
+}
+
+impl std::fmt::Debug for PassCancel {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("PassCancel(..)")
+    }
+}
+
+/// Kiln layer: error returned when a pre-start asset pass stops cleanly on cancellation.
+#[derive(Debug, Clone, Copy)]
+pub struct PassCanceled;
+
+impl std::fmt::Display for PassCanceled {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("startup asset pass canceled")
+    }
+}
+
+impl std::error::Error for PassCanceled {}
+
 #[derive(Debug, Clone, Default)]
 pub struct RunOptions {
     /// If true, it will ignore the cache and re-apply all mods.
@@ -136,6 +188,10 @@ pub struct RunOptions {
     /// Kiln layer: the pregame pass's per-package change journal (`change_journal`), which the loader writes beside
     /// the record of the pass. Pregame only.
     pub change_journal: Option<change_journal::ChangeJournal>,
+    /// Kiln layer: optional live per-mod progress observer (`kiln/abi/prepare_ahead.h`). Pregame only.
+    pub pass_progress: Option<PassProgress>,
+    /// Kiln layer: optional cooperative cancellation probe (`kiln/abi/prepare_ahead.h`). Pregame only.
+    pub pass_cancel: Option<PassCancel>,
 }
 
 #[derive(Debug, Clone)]

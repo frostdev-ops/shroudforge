@@ -61,6 +61,14 @@ fn run_with_api(
     if let Some(journal) = &args.options.change_journal {
         journal.reset();
     }
+    if args
+        .options
+        .pass_cancel
+        .as_ref()
+        .is_some_and(crate::PassCancel::is_canceled)
+    {
+        return Err(anyhow::Error::new(crate::PassCanceled));
+    }
 
     // create a new app state
 
@@ -68,6 +76,9 @@ fn run_with_api(
         Ok(context) => context,
         Err(_) => anyhow::bail!("Failed to create AppState"),
     };
+    if let Some(progress) = app_state.pass_progress() {
+        progress.report("prepare", "", "", 0, 0);
+    }
 
     // setup and run all mods
 
@@ -85,9 +96,17 @@ fn run_with_api(
 
     // TODO: move this somewhere else, maybe to the GameContext?
 
-    runner.run()?;
+    if let Err(err) = runner.run() {
+        if err.canceled {
+            return Err(anyhow::Error::new(crate::PassCanceled));
+        }
+        return Err(err.into());
+    }
 
     let app_state = runner.lua.app_data_ref::<AppState>().unwrap();
+    if app_state.pass_canceled() {
+        return Err(anyhow::Error::new(crate::PassCanceled));
+    }
 
     // Kiln layer: what changed after the change journal stopped comparing (its time budget) is no package's
     if let Some(journal) = app_state.change_journal()

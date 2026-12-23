@@ -87,6 +87,12 @@ impl AppState {
             change_journal: options
                 .change_journal
                 .filter(|_| phase == RuntimePhase::Pregame),
+            pass_progress: options
+                .pass_progress
+                .filter(|_| phase == RuntimePhase::Pregame),
+            pass_cancel: options
+                .pass_cancel
+                .filter(|_| phase == RuntimePhase::Pregame),
 
             is_server,
             phase,
