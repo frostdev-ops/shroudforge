@@ -53,7 +53,7 @@ pub fn migrate_module_target_visibility(root: &Path) -> Result<bool, String> {
     if !changed {
         return Ok(false);
     }
-    crate::config::validate_document(root, crate::documents::LOADER, &settings)?;
+    let (settings, _) = crate::kiln_settings::sanitize(root, settings)?; // Kiln layer
     crate::config::write_json(&path, &settings)?;
     Ok(true)
 }

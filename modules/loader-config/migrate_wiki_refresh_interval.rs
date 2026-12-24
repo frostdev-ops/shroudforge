@@ -22,7 +22,7 @@ pub fn migrate_wiki_refresh_interval(root: &Path) -> Result<bool, String> {
         return Ok(false);
     };
     wiki.insert("refreshIntervalMinutes".into(), Value::from(normalized));
-    crate::config::validate_document(root, crate::documents::LOADER, &settings)?;
+    let (settings, _) = crate::kiln_settings::sanitize(root, settings)?; // Kiln layer
     crate::config::write_json(&path, &settings)?;
     Ok(true)
 }

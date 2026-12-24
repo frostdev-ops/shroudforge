@@ -8,27 +8,36 @@ pub fn read_loader_defaults() -> Result<Value, String> {
 
 pub fn read_loader(root: &Path) -> Result<Value, String> {
     let result = read_loader_unvalidated(root)?;
-    validate_document(root, crate::documents::LOADER, &result)?;
+    // Kiln layer: a newer ShroudForge's keys and values never stop this one (kiln_lenient_settings.rs)
+    let (result, _) = crate::kiln_settings::sanitize(root, result)?;
     Ok(result)
 }
 
 pub fn read_loader_file(root: &Path, path: &Path) -> Result<Value, String> {
     let bytes = fs::read(path).map_err(|error| error.to_string())?;
     let value = serde_json::from_slice::<Value>(&bytes).map_err(|error| error.to_string())?;
-    validate_document(root, crate::documents::LOADER, &value)?;
+    // Kiln layer: as `read_loader`; a file that is no object stays an error here
+    if !value.is_object() {
+        validate_document(root, crate::documents::LOADER, &value)?;
+    }
+    let (value, _) = crate::kiln_settings::sanitize(root, value)?;
     Ok(value)
 }
 
 pub(crate) fn read_loader_unvalidated(root: &Path) -> Result<Value, String> {
     let path = document_path(root, crate::documents::LOADER);
-    let mut result = read_loader_defaults()?;
-    let mut loaded = match fs::read(&path) {
-        Ok(bytes) => {
-            Some(serde_json::from_slice::<Value>(&bytes).map_err(|error| error.to_string())?)
-        }
+    let loaded = match fs::read(&path) {
+        // Kiln layer: a file that is no JSON object counts as absent (the defaults); a write keeps it beside
+        Ok(bytes) => crate::kiln_settings::parse_settings(&bytes),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
         Err(error) => return Err(error.to_string()),
     };
+    over_defaults(loaded)
+}
+
+/// What a settings file holds, over the defaults, with upstream's updates of older settings.
+pub(crate) fn over_defaults(mut loaded: Option<Value>) -> Result<Value, String> {
+    let mut result = read_loader_defaults()?;
     if let Some(loaded) = loaded.as_mut() {
         if let Some(modules) = loaded
             .pointer_mut("/modules")
@@ -131,7 +140,11 @@ pub(crate) fn read_loader_unvalidated(root: &Path) -> Result<Value, String> {
         {
             system.remove("channel");
         }
-        migrate_legacy_hotkeys(loaded, &result)?;
+        // Kiln layer: legacy hotkeys that cannot be converted stay as they are, and are ignored as unknown keys
+        let mut converted = loaded.clone();
+        if migrate_legacy_hotkeys(&mut converted, &result).is_ok() {
+            *loaded = converted;
+        }
     }
     fn merge(target: &mut Value, source: Value) {
         match (target, source) {
@@ -334,7 +347,7 @@ mod tests {
     }
 
     #[test]
-    fn game_profile_discovery_preserves_explicit_boolean_and_rejects_invalid_type() {
+    fn game_profile_discovery_preserves_explicit_boolean_and_ignores_invalid_type() {
         let root = tempfile::tempdir().unwrap();
         let config_path = crate::paths::loader_config(root.path());
         fs::create_dir_all(config_path.parent().unwrap()).unwrap();
@@ -353,6 +366,10 @@ mod tests {
             br#"{"modules":{"gameProfileDiscovery":{"enabled":"true"}}}"#,
         )
         .unwrap();
-        assert!(read_loader(root.path()).is_err());
+        // Kiln layer: a value this release cannot take counts as not set, it stops nothing
+        assert_eq!(
+            read_loader(root.path()).unwrap()["modules"]["gameProfileDiscovery"]["enabled"],
+            true
+        );
     }
 }

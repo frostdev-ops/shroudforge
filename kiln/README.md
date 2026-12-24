@@ -591,6 +591,27 @@ void shroudforge_set_pass_progress(shroudforge_pass_progress_fn progress, void* 
   `kiln/abi/prepare_ahead.h`.
 - Tests: `cargo test -p shroudforge-modloader --lib kiln_prepare_ahead_tests` (host and Wine).
 
+## A settings file another ShroudForge wrote
+
+Upstream checks `shroudforge/config/modloader-config.json` against this release's schema at every read and fails on a
+key it does not know. A player who tried ShroudForge's 1.9.0 test build and came back had `general.discordRichPresence`
+in the file, every start failed ("Additional properties are not allowed"), and no ShroudForge or EML mod loaded.
+
+A settings file never stops the mods now (`modules/loader-config/kiln_lenient_settings.rs`):
+
+- Keys this release does not know are ignored, at any depth. A value it cannot take (wrong type, unknown choice, out
+  of range, a shortcut it cannot read) counts as not set: the default.
+- The file keeps them. Every write of it (`write_json`) puts the ignored keys and values back where this release did
+  not set something of its own. `paths.mods` of a newer client setup (`clientProfiles.active`) stays written as that
+  release wrote it, relative to the game folder, which 1.9.0 requires.
+- A file that is no JSON object counts as absent, and is copied to `modloader-config.json.broken` before it is replaced.
+- A start logs one warning with the running release and the ignored keys, once per release and set of keys
+  (`shroudforge/config/.kiln-settings-ignored`).
+
+The Modloader window Kiln opens is the player's own `shroudforge.exe` (upstream's build), and an installed ShroudForge
+driven by Kiln runs upstream's runtime: neither has this. What else 1.9.0 writes into `shroudforge/` reads here as
+it is: `state.json` has the same schema, `extended.mod.json` (switches and settings) too.
+
 ## Merging upstream
 
 ```

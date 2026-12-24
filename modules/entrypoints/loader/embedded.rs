@@ -135,6 +135,29 @@ pub(crate) fn run_hosted_migrations(root: &Path) -> Result<(), String> {
     }
 }
 
+/// Kiln layer: says once what of ShroudForge's settings file this release does not use, and keeps a broken one
+/// (loader-config's kiln_lenient_settings.rs). Nothing of it stops the start.
+pub(crate) fn report_settings(game: &Path) {
+    use shroudforge_loader_config::kiln_settings::{Notice, startup_notice};
+    let release = shroudforge_package::installed_release(game)
+        .map_or_else(|| "(unknown release)".to_owned(), |version| version.to_string());
+    let line = match startup_notice(game, &release) {
+        Ok(None) => return,
+        Ok(Some(Notice::Ignored { keys })) => format!(
+            "ShroudForge {release} does not use these settings and starts without them (another ShroudForge version \
+             wrote them, or they hold a value it cannot take): {}. The settings file keeps them.",
+            keys.join(", ")
+        ),
+        Ok(Some(Notice::Broken { kept })) => format!(
+            "ShroudForge's settings file is not a JSON object, so ShroudForge {release} starts with its default \
+             settings. The file is kept as shroudforge/config/{}.",
+            kept.file_name().unwrap_or_default().to_string_lossy()
+        ),
+        Err(error) => format!("Could not check ShroudForge's settings file: {error}"),
+    };
+    let _ = shroudforge_logging::append(game, 'W', "settings", &line);
+}
+
 /// Kiln layer (Kiln 0.2.0-dev.33.25, KR-2QZ6): a host-bundled runtime never starts ShroudForge's Updater controller
 /// (`start_updater_controller.rs`). The only Updater it could start is a standalone ShroudForge's own, upstream's build,
 /// in the same game folder. Its due-check queues a standalone system update (`automatic.queueUpdates`), and installing
@@ -544,6 +567,7 @@ pub unsafe extern "C" fn shroudforge_prepare_ahead(
             return (-2, "no valid UTF-8 target was given".to_owned());
         };
         let _ = shroudforge_logging::initialize(&root, false);
+        report_settings(&root);
         for id in shroudforge_package::kiln_host_skip::HOST_SKIP.seal() {
             let _ = shroudforge_logging::append(
                 &root,
@@ -709,6 +733,7 @@ pub unsafe extern "C" fn shroudforge_prepare_startup(game: *const u16) -> bool {
             return false;
         };
         let _ = shroudforge_logging::initialize(&game, false);
+        report_settings(&game);
         // Kiln layer: the host's list is fixed from here on (kiln/abi/host_skip.h)
         for id in shroudforge_package::kiln_host_skip::HOST_SKIP.seal() {
             let _ = shroudforge_logging::append(&game, 'I', "host-skip", &format!(

@@ -16,6 +16,9 @@ pub mod paths;
 // Kiln layer: the module that holds the native runtime (upstream's dbghelp.dll, or Kiln's kfc-runtime.dll)
 #[path = "kiln_native_runtime_module.rs"]
 pub mod kiln_native_runtime;
+// Kiln layer: a newer ShroudForge's settings file never stops this one
+#[path = "kiln_lenient_settings.rs"]
+pub mod kiln_settings;
 // Kiln layer: whether the installed Updater's post-install steps are still to run (none are asked from inside the game)
 #[path = "kiln_updater_after_install.rs"]
 pub mod kiln_updater;

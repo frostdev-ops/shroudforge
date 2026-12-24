@@ -52,6 +52,9 @@ mod tests;
 mod kiln_retry_tests;
 // Kiln layer
 #[cfg(test)]
+mod kiln_newer_settings_tests;
+// Kiln layer
+#[cfg(test)]
 mod kiln_baseline_tests;
 // Kiln layer
 #[cfg(test)]

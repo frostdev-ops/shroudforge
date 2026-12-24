@@ -1,0 +1,429 @@
+{
+  "schemaVersion": 1,
+  "clientProfiles": {
+    "active": "default",
+    "revision": 0,
+    "entries": [{ "id": "default", "name": "Default" }]
+  },
+  "general": {
+    "locale": "en-GB",
+    "showNativeModMenu": true,
+    "discordRichPresence": true,
+    "zoomPercent": 100,
+    "usernameMode": "auto",
+    "messageNameFallback": "Flameborn",
+    "uiTargets": {
+      "visibility": {
+        "client": {
+          "pages": {
+            "activity": true,
+            "news": true,
+            "compatibility": true,
+            "settings": true,
+            "server-management": false,
+            "wiki": true,
+            "discover": true,
+            "installed": true,
+            "updates": true,
+            "recycle-bin": true
+          },
+          "modules": {
+            "modDetection": true,
+            "dllManager": true,
+            "debugConsole": true,
+            "worldEditor": true,
+            "modloaderUi": true,
+            "schematics": true,
+            "wiki": true,
+            "network": true,
+            "runtimeDiagnostics": true,
+            "gameProfileDiscovery": true,
+            "updates": true
+          }
+        },
+        "server": {
+          "pages": {
+            "activity": true,
+            "news": true,
+            "compatibility": true,
+            "settings": true,
+            "server-management": true,
+            "wiki": false,
+            "discover": false,
+            "installed": true,
+            "updates": false,
+            "recycle-bin": false
+          },
+          "modules": {
+            "modDetection": true,
+            "dllManager": true,
+            "debugConsole": true,
+            "worldEditor": true,
+            "modloaderUi": true,
+            "schematics": true,
+            "wiki": false,
+            "network": true,
+            "runtimeDiagnostics": true,
+            "gameProfileDiscovery": true,
+            "updates": true
+          }
+        }
+      },
+      "wikiLinkTarget": "client"
+    }
+  },
+  "logging": {
+    "minimumLevel": "INFO"
+  },
+  "exports": {
+    "enabled": true
+  },
+  "paths": {
+    "mods": null,
+    "state": null,
+    "logs": null,
+    "cache": null,
+    "exports": null,
+    "updates": null,
+    "ui": null,
+    "runtime": null
+  },
+  "runtime": {
+    "profileId": null
+  },
+  "modloader": "shroudforge",
+  "catalog": {
+    "provider": {
+      "kind": "shroudedit",
+      "baseUrl": "https://api.shroudedit.com",
+      "projectId": "shroudforge",
+      "loader": "shroudforge"
+    }
+  },
+  "hotkeys": {
+    "confirm": [
+      {
+        "scancode": 58,
+        "label": "F1",
+        "emoji": "⚠️",
+        "text": "Enshrouded uses F1 for its feedback window. This binding may also open the feedback window. Assign it anyway?"
+      },
+      {
+        "scancode": 69,
+        "label": "F12",
+        "emoji": "⚠️",
+        "text": "Steam uses F12 for screenshots. This binding may also take a screenshot. Assign it anyway?"
+      }
+    ],
+    "cancel": [
+      {
+        "scancode": 41,
+        "label": "Escape",
+        "emoji": "↩️",
+        "text": "Pressing Escape cancels recording and keeps the current assignment."
+      }
+    ]
+  },
+  "control": {
+    "actions": {
+      "diagnostics": false,
+      "refresh": false,
+      "refreshMod": false,
+      "reloadSettings": false,
+      "checkUpdates": false,
+      "stageUpdate": false,
+      "queueSystemUpdate": false,
+      "selectUpdateQueueItems": false,
+      "removeUpdateQueueItem": false,
+      "startUpdateQueue": false,
+      "clearUpdateQueue": false,
+      "cancelUpdate": false,
+      "restoreGamefiles": false,
+      "captureGamefileOriginals": false,
+      "searchCatalog": false,
+      "installMod": false,
+      "updateMod": false,
+      "runModAction": false,
+      "removeMod": false,
+      "setNewsRead": false
+    },
+    "parameters": {
+      "diagnostics": {
+        "action": "snapshot"
+      },
+      "refresh": {},
+      "refreshMod": {
+        "modId": ""
+      },
+      "reloadSettings": {},
+      "checkUpdates": {},
+      "stageUpdate": {
+        "waitForGame": true
+      },
+      "queueSystemUpdate": {},
+      "selectUpdateQueueItems": {
+        "ids": [],
+        "selected": true
+      },
+      "removeUpdateQueueItem": {
+        "key": ""
+      },
+      "startUpdateQueue": {
+        "ids": [],
+        "waitForGame": true
+      },
+      "clearUpdateQueue": {},
+      "cancelUpdate": {},
+      "restoreGamefiles": {},
+      "captureGamefileOriginals": {},
+      "searchCatalog": {
+        "query": ""
+      },
+      "installMod": {
+        "projectId": "",
+        "title": ""
+      },
+      "updateMod": {
+        "modId": "",
+        "title": ""
+      },
+      "runModAction": {
+        "modId": "",
+        "action": ""
+      },
+      "removeMod": {
+        "modId": ""
+      },
+      "setNewsRead": {
+        "ids": [],
+        "read": true
+      }
+    },
+    "results": {
+      "diagnostics": {
+        "requestId": null,
+        "state": "idle",
+        "result": ""
+      },
+      "refresh": {
+        "requestId": null,
+        "state": "idle",
+        "result": ""
+      },
+      "refreshMod": {
+        "requestId": null,
+        "state": "idle",
+        "result": ""
+      },
+      "reloadSettings": {
+        "requestId": null,
+        "state": "idle",
+        "result": ""
+      },
+      "checkUpdates": {
+        "requestId": null,
+        "state": "idle",
+        "result": ""
+      },
+      "stageUpdate": {
+        "requestId": null,
+        "state": "idle",
+        "result": ""
+      },
+      "queueSystemUpdate": {
+        "requestId": null,
+        "state": "idle",
+        "result": ""
+      },
+      "selectUpdateQueueItems": {
+        "requestId": null,
+        "state": "idle",
+        "result": ""
+      },
+      "removeUpdateQueueItem": {
+        "requestId": null,
+        "state": "idle",
+        "result": ""
+      },
+      "startUpdateQueue": {
+        "requestId": null,
+        "state": "idle",
+        "result": ""
+      },
+      "clearUpdateQueue": {
+        "requestId": null,
+        "state": "idle",
+        "result": ""
+      },
+      "cancelUpdate": {
+        "requestId": null,
+        "state": "idle",
+        "result": ""
+      },
+      "restoreGamefiles": {
+        "requestId": null,
+        "state": "idle",
+        "result": ""
+      },
+      "captureGamefileOriginals": {
+        "requestId": null,
+        "state": "idle",
+        "result": ""
+      },
+      "searchCatalog": {
+        "requestId": null,
+        "state": "idle",
+        "result": ""
+      },
+      "installMod": {
+        "requestId": null,
+        "state": "idle",
+        "result": ""
+      },
+      "updateMod": {
+        "requestId": null,
+        "state": "idle",
+        "result": ""
+      },
+      "runModAction": {
+        "requestId": null,
+        "state": "idle",
+        "result": ""
+      },
+      "removeMod": {
+        "requestId": null,
+        "state": "idle",
+        "result": ""
+      },
+      "setNewsRead": {
+        "requestId": null,
+        "state": "idle",
+        "result": ""
+      }
+    }
+  },
+  "modules": {
+    "schematics": {
+      "enabled": true,
+      "conversionMode": "automatic"
+    },
+    "modDetection": {
+      "enabled": true,
+      "tolerateUnknownManifestFields": true
+    },
+    "dllManager": {
+      "enabled": true,
+      "excludedDllNames": [],
+      "profiles": []
+    },
+    "debugConsole": {
+      "enabled": true,
+      "popupMode": "bootstrap",
+      "popupCooldownSeconds": 30,
+      "defaultSource": "game",
+      "levelFilter": "ALL",
+      "autoScroll": true,
+      "toggleKey": "SDL:67",
+      "refreshMilliseconds": 1000,
+      "tailBytes": 65536,
+      "window": {
+        "position": null
+      }
+    },
+    "worldEditor": {
+      "enabled": true,
+      "toggleKey": "SDL:59",
+      "refreshMilliseconds": 1000
+    },
+    "modloaderUi": {
+      "enabled": true,
+      "vanillaClient": false,
+      "vanillaServer": false,
+      "startPage": "news",
+      "remoteTarget": "client",
+      "serverRights": {
+        "groupLogSync": {}
+      },
+      "toggleKey": "SDL:66",
+      "refreshMilliseconds": 2000,
+      "window": {
+        "position": null
+      }
+    },
+    "themes": {
+      "clientTheme": "flameborn",
+      "serverTheme": "frostwing",
+      "christmas": true
+    },
+    "wiki": {
+      "enabled": true,
+      "itemsPerPage": 30,
+      "refreshIntervalMinutes": 1440
+    },
+    "network": {
+      "enabled": true,
+      "serverSteamId": "",
+      "allowedClientSteamIds": ""
+    },
+    "runtimeDiagnostics": {
+      "enabled": true,
+      "sessionActive": false,
+      "intervalMilliseconds": 2000,
+      "continuous": true,
+      "maximumDurationSeconds": 120,
+      "slowCallbackMilliseconds": 20,
+      "onlyChanges": true,
+      "jobId": "runtime.overview",
+      "requestId": 0
+    },
+    "sentry": {
+      "enabled": false,
+      "consentVersion": 0,
+      "categories": {
+        "applicationErrors": true,
+        "modStartupErrors": true,
+        "updateFailures": true,
+        "selectedWarnings": true
+      }
+    },
+    "gameProfileDiscovery": {
+      "enabled": true
+    },
+    "updates": {
+      "enabled": true,
+      "window": {
+        "position": null
+      },
+      "automatic": {
+        "enabled": true,
+        "checkMinutes": 60,
+        "queueUpdates": true
+      },
+      "system": {
+        "includePrereleases": false,
+        "lastCheckAt": null,
+        "lastCheckAttemptAt": null,
+        "latestRelease": null
+      },
+      "mods": {
+        "lastCheckAt": null,
+        "latestUpdates": [],
+        "lastCheckResult": null
+      },
+      "schematics": {
+        "lastCheckAt": null,
+        "latestUpdates": [],
+        "lastCheckResult": null
+      },
+      "modpacks": {
+        "lastCheckAt": null,
+        "latestUpdates": [],
+        "lastCheckResult": null
+      },
+      "recycleBin": {
+        "automaticCleanup": true,
+        "retentionDays": 30
+      }
+    }
+  }
+}

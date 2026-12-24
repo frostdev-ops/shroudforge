@@ -165,7 +165,8 @@ fn outdated_generations(game: &Game) -> Vec<std::path::PathBuf> {
     fs::read_dir(&kept).map(|entries| entries.map(|entry| entry.unwrap().path()).collect()).unwrap_or_default()
 }
 
-/// kiln-win1, 2026-11-25: a pass that fails before it reaches the working baseline (there: the loader configuration),
+/// kiln-win1, 2026-11-25: a pass that fails before it reaches the working baseline (there: the loader configuration;
+/// here a settings file that cannot be read, since a setting it cannot take no longer fails a pass),
 /// after a game update that left the working backups of the previous build. The recovery used to refuse to restore
 /// those backups (right) and then failed the start, so no ShroudForge mod ran; it now takes the game's own files,
 /// which the failed pass did not touch, as the new clean copy, and the game starts on them.
@@ -179,10 +180,12 @@ fn a_pass_that_fails_after_a_game_update_takes_the_updated_files_as_the_new_clea
     archive(&update, b"content of the updated game");
     install(&update, &game.0);
     let (header, resources) = (read(&game, "enshrouded.kfc"), read(&game, "enshrouded.kfc_resources"));
-    set_toggle_key(&game, "debugConsole", serde_json::json!("not a key"));
+    let settings = shroudforge_loader_config::paths::loader_config(&game.0);
+    let saved = fs::read(&settings).unwrap();
+    fs::remove_file(&settings).unwrap();
+    fs::create_dir(&settings).unwrap();
 
     let error = run_startup(&game.0).unwrap_err().to_string();
-    assert!(error.contains("debugConsole.toggleKey"), "{error}");
     assert!(recover_failed_startup(&game.0, &error), "the game starts on its own files: {}", game.log());
     assert!(read(&game, "enshrouded.kfc") == header && read(&game, "enshrouded.kfc_resources") == resources,
         "the game's files are untouched");
@@ -199,7 +202,8 @@ fn a_pass_that_fails_after_a_game_update_takes_the_updated_files_as_the_new_clea
     // Review (0.2.0-dev.31.13): the record says the game's files were kept, not put back (Kiln's launcher words it so)
     assert_eq!(record["recovery"], "kept", "{record}");
     // The next start with a working configuration applies over the new pair.
-    set_toggle_key(&game, "debugConsole", serde_json::json!("SDL:67"));
+    fs::remove_dir(&settings).unwrap();
+    fs::write(&settings, saved).unwrap();
     run_startup(&game.0).unwrap();
     assert_eq!(game.record()["status"], "applied");
 }
@@ -258,8 +262,9 @@ fn a_hosted_start_after_a_game_update_with_legacy_toggle_keys_applies() {
         set_toggle_key(&game, "debugConsole", serde_json::json!(121)); // F10
         set_toggle_key(&game, "modloaderUi", serde_json::json!(120)); // F9
     }
-    assert!(run_startup(&game.0).unwrap_err().to_string().contains("toggleKey: Hotkey must be an SDL binding string"),
-        "the configuration as kiln-win1 has it");
+    // The configuration as kiln-win1 has it. A read converts the numbers too, so no step of a start stops on them.
+    let unconverted = shroudforge_loader_config::config::read_loader(&game.0).unwrap();
+    assert_eq!(unconverted["modules"]["worldEditor"]["toggleKey"], "Mouse:2", "{unconverted}");
 
     crate::run_post_install_migrations(&game.0).unwrap();
     let config = shroudforge_loader_config::config::read_loader(&game.0).unwrap();
@@ -337,17 +342,18 @@ fn the_hosted_toggle_key_migration_writes_once_and_leaves_what_it_cannot_convert
     let converted = fs::read(&path).unwrap();
     crate::run_post_install_migrations(&game.0).unwrap();
     assert_eq!(fs::read(&path).unwrap(), converted, "a second start writes nothing");
-    // numbers that are no key: an error, and the file stays as it was
+    // numbers that are no key: nothing to convert, no error, the file stays as it was, and a read uses the default
     for key in [serde_json::json!(7), serde_json::json!(-1), serde_json::json!(70000), serde_json::json!(1.5)] {
         set_toggle_key(&game, "modloaderUi", key.clone());
         let bad = fs::read(&path).unwrap();
-        let error = crate::run_post_install_migrations(&game.0).unwrap_err();
-        assert!(error.contains("modloaderUi.toggleKey"), "{key}: {error}");
+        crate::run_post_install_migrations(&game.0).unwrap();
         assert_eq!(fs::read(&path).unwrap(), bad, "{key}: the file stays as it was");
+        let config = shroudforge_loader_config::config::read_loader(&game.0).unwrap();
+        assert_eq!(config["modules"]["modloaderUi"]["toggleKey"], "SDL:66", "{key}: {config}");
     }
-    // a file that is not JSON: an error, and the file stays as it was
+    // a file that is not JSON holds nothing to convert: no error, and it stays as it is
     fs::write(&path, b"{ \"modules\": ").unwrap();
-    assert!(crate::run_post_install_migrations(&game.0).is_err());
+    crate::run_post_install_migrations(&game.0).unwrap();
     assert_eq!(fs::read(&path).unwrap(), b"{ \"modules\": ");
     // no settings file: nothing to convert, and none is made
     fs::remove_file(&path).unwrap();

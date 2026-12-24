@@ -10,24 +10,21 @@ pub fn migrate_legacy_toggle_key_settings(root: &Path) -> Result<bool, String> {
     };
 
     let mut changed = false;
-    for (module, settings) in modules {
+    for settings in modules.values_mut() {
         let Some(binding) = settings.get_mut("toggleKey") else {
             continue;
         };
         if !binding.is_number() {
             continue;
         }
-        let virtual_key = binding.as_u64().ok_or_else(|| {
-            format!("{module}.toggleKey: legacy Windows key code must be a positive integer")
-        })?;
-        let virtual_key = u16::try_from(virtual_key)
-            .map_err(|_| format!("{module}.toggleKey: legacy Windows key code is out of range"))?;
-        let replacement = shroudforge_hotkeys::legacy_virtual_key_binding(virtual_key)
-            .ok_or_else(|| {
-                format!(
-                    "{module}.toggleKey: legacy Windows key code {virtual_key} cannot be mapped to an SDL binding"
-                )
-            })?;
+        // Kiln layer: a number that is no key counts as not set (kiln_lenient_settings.rs), it is no error
+        let Some(replacement) = binding
+            .as_u64()
+            .and_then(|key| u16::try_from(key).ok())
+            .and_then(shroudforge_hotkeys::legacy_virtual_key_binding)
+        else {
+            continue;
+        };
         *binding = Value::String(replacement);
         changed = true;
     }
@@ -35,7 +32,7 @@ pub fn migrate_legacy_toggle_key_settings(root: &Path) -> Result<bool, String> {
     if !changed {
         return Ok(false);
     }
-    crate::config::validate_document(root, crate::documents::LOADER, &settings)?;
+    let (settings, _) = crate::kiln_settings::sanitize(root, settings)?; // Kiln layer
     crate::config::write_json(&path, &settings)?;
     Ok(true)
 }
