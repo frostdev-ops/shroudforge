@@ -47,8 +47,11 @@ pub(crate) fn prepare_vanilla(game_directory: &Path) -> Result<(), LoaderError> 
 pub(crate) fn run_startup(game_directory: impl AsRef<Path>) -> Result<(), LoaderError> {
     let game_directory = game_directory.as_ref();
     let file_name = process_target_name(game_directory)?;
-    shroudforge_loader_config::config::initialize_loader_config(game_directory)
-        .map_err(LoaderError::Pregame)?;
+    // Kiln layer: settings that cannot be written (a read-only file or folder) stop no mod; a read needs no write
+    if let Err(error) = shroudforge_loader_config::config::initialize_loader_config(game_directory) {
+        let _ = shroudforge_logging::append(game_directory, 'W', "settings",
+            &format!("ShroudForge's settings file could not be written, so it stays as it is: {error}"));
+    }
     // Capture a first-install original before the early return for installations
     // that do not have asset mods. Uncertain legacy installs remain unclassified.
     ensure_original_gamefiles(game_directory, file_name);

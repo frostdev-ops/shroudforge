@@ -22,7 +22,7 @@ pub fn migrate_wiki_refresh_interval(root: &Path) -> Result<bool, String> {
         return Ok(false);
     };
     wiki.insert("refreshIntervalMinutes".into(), Value::from(normalized));
-    let (settings, _) = crate::kiln_settings::sanitize(root, settings)?; // Kiln layer
+    // Kiln layer: not checked, so what a newer ShroudForge wrote stays in the file (kiln_lenient_settings.rs)
     crate::config::write_json(&path, &settings)?;
     Ok(true)
 }

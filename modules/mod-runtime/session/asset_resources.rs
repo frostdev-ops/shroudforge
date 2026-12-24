@@ -441,6 +441,8 @@ mod asset_transaction_tests {
                 export_dir: root_utf8.join("exports"),
                 export_touches: None,
                 change_journal: None,
+                pass_progress: None,
+                pass_cancel: None,
             },
             type_registry,
             attribute_catalog: OnceCell::new(),

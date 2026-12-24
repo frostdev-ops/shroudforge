@@ -32,7 +32,7 @@ pub fn migrate_legacy_toggle_key_settings(root: &Path) -> Result<bool, String> {
     if !changed {
         return Ok(false);
     }
-    let (settings, _) = crate::kiln_settings::sanitize(root, settings)?; // Kiln layer
+    // Kiln layer: not checked, so what a newer ShroudForge wrote stays in the file (kiln_lenient_settings.rs)
     crate::config::write_json(&path, &settings)?;
     Ok(true)
 }

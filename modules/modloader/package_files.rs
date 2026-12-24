@@ -5,7 +5,23 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
+/// Kiln layer: a mod's JSON file without the byte order mark that some editors put in front of UTF-8 (Windows
+/// PowerShell's `-Encoding UTF8`). serde_json refuses it, and the mod with it.
+pub(crate) fn without_byte_order_mark(json: &[u8]) -> &[u8] {
+    json.strip_prefix(b"\xEF\xBB\xBF").unwrap_or(json)
+}
+
+/// Kiln layer: a JSON file comes without a byte order mark.
 pub fn read_package_file(package: &Path, relative: &str) -> Result<Vec<u8>, String> {
+    let bytes = read_package_bytes(package, relative)?;
+    Ok(if relative.ends_with(".json") {
+        without_byte_order_mark(&bytes).to_vec()
+    } else {
+        bytes
+    })
+}
+
+fn read_package_bytes(package: &Path, relative: &str) -> Result<Vec<u8>, String> {
     if relative.is_empty()
         || relative.contains("..")
         || relative.contains('\\')

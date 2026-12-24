@@ -117,7 +117,7 @@ pub fn run_post_install_migrations(root: &Path) -> Result<(), String> {
 /// `modloaderUi` 120). The Updater converts them after an install (`maintenance_jobs.rs`
 /// `MigrateLegacyToggleKeys`, the first job it runs); without it they are converted here, the same way, before the
 /// pass. Settings without a number are not written; settings with one are written as upstream's migration writes
-/// them: read with the defaults and upstream's own updates of older settings, checked, and replaced atomically.
+/// them: read with the defaults and upstream's own updates of older settings, and replaced atomically.
 pub(crate) fn run_hosted_migrations(root: &Path) -> Result<(), String> {
     match shroudforge_loader_config::config::migrate_legacy_toggle_key_settings(root) {
         Ok(true) => {
@@ -567,7 +567,6 @@ pub unsafe extern "C" fn shroudforge_prepare_ahead(
             return (-2, "no valid UTF-8 target was given".to_owned());
         };
         let _ = shroudforge_logging::initialize(&root, false);
-        report_settings(&root);
         for id in shroudforge_package::kiln_host_skip::HOST_SKIP.seal() {
             let _ = shroudforge_logging::append(
                 &root,
@@ -733,7 +732,6 @@ pub unsafe extern "C" fn shroudforge_prepare_startup(game: *const u16) -> bool {
             return false;
         };
         let _ = shroudforge_logging::initialize(&game, false);
-        report_settings(&game);
         // Kiln layer: the host's list is fixed from here on (kiln/abi/host_skip.h)
         for id in shroudforge_package::kiln_host_skip::HOST_SKIP.seal() {
             let _ = shroudforge_logging::append(&game, 'I', "host-skip", &format!(
@@ -761,6 +759,7 @@ pub unsafe extern "C" fn shroudforge_prepare_startup(game: *const u16) -> bool {
                 false
             }
         };
+        report_settings(&game); // Kiln layer: after the migrations, which convert an earlier ShroudForge's values
         let startup_result = pregame::run_startup(&game);
         // Kiln layer (KR-2QZ6): when Kiln hosts this runtime, clear stale standalone system updates and cancel
         // any active standalone system install before the game runs, regardless of whether maintenance ran.

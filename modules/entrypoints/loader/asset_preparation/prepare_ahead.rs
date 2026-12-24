@@ -97,12 +97,8 @@ pub(crate) fn run_ahead(
         Ok(None) => return AheadOutcome::Busy("a ShroudForge update or restoration is running".into()),
         Err(err) => return AheadOutcome::Failed(err),
     };
-    if let Err(err) = shroudforge_loader_config::config::initialize_loader_config(game_directory) {
-        return AheadOutcome::Failed(err);
-    }
-    if let Err(err) = crate::run_hosted_migrations(game_directory) {
-        return AheadOutcome::Failed(err);
-    }
+    // The settings file is only read here: the game's own start converts and writes it, and says in the log Kiln shows
+    // what of it this release ignores.
     ensure_original_gamefiles(game_directory, stem);
 
     let lock_path = shroudforge_loader_config::paths::startup_asset_lock(game_directory);

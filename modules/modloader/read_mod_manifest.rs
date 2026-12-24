@@ -8,16 +8,21 @@ use serde_json::json;
 use std::{io::Read, path::Path};
 fn read_package_json(fs: &mut FileSystem, name: &str) -> Result<Value, String> {
     let reader = fs.read_file(name).map_err(|e| format!("{name}: {e}"))?;
-    // Buffered: serde_json reads a bare file one byte per system call.
-    serde_json::from_reader(std::io::BufReader::new(reader)).map_err(|e| format!("{name}: {e}"))
+    parse_package_json(reader).map_err(|e| format!("{name}: {e}"))
+}
+
+/// Kiln layer: a byte order mark is no part of the JSON (package_files.rs).
+pub(crate) fn parse_package_json(mut reader: impl Read) -> Result<Value, serde_json::Error> {
+    let mut bytes = Vec::new();
+    reader.read_to_end(&mut bytes).map_err(serde_json::Error::io)?;
+    serde_json::from_slice(crate::package_files::without_byte_order_mark(&bytes))
 }
 
 pub fn read_manifest(root: &Path, fs: &mut FileSystem) -> Result<ModManifest, String> {
     let mut value = read_package_json(fs, "mod.json")?;
     let mut extended = match fs.read_file("extended.mod.json") {
         Ok(reader) => Some(
-            serde_json::from_reader(std::io::BufReader::new(reader))
-                .map_err(|error| format!("extended.mod.json: {error}"))?,
+            parse_package_json(reader).map_err(|error| format!("extended.mod.json: {error}"))?,
         ),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
         Err(error) => return Err(format!("extended.mod.json: {error}")),

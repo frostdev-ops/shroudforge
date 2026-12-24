@@ -66,7 +66,7 @@ pub mod config {
     pub use crate::publish_modloader_client_pid::*;
     pub use crate::publish_window_visibility::*;
     pub use crate::read_document::*;
-    pub(crate) use crate::read_loader_settings::read_loader_unvalidated;
+    pub(crate) use crate::read_loader_settings::{read_loader_file_unvalidated, read_loader_unvalidated};
     pub use crate::read_loader_in_background::*;
     pub use crate::read_loader_settings::*;
     pub use crate::read_loader_state::*;

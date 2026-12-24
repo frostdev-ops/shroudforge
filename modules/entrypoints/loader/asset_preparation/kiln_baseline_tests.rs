@@ -165,8 +165,8 @@ fn outdated_generations(game: &Game) -> Vec<std::path::PathBuf> {
     fs::read_dir(&kept).map(|entries| entries.map(|entry| entry.unwrap().path()).collect()).unwrap_or_default()
 }
 
-/// kiln-win1, 2026-11-25: a pass that fails before it reaches the working baseline (there: the loader configuration;
-/// here a settings file that cannot be read, since a setting it cannot take no longer fails a pass),
+/// kiln-win1, 2026-11-25: a pass that fails before it reaches the working baseline (there: the loader configuration,
+/// which no longer fails a pass; here a file in the place of the mods folder),
 /// after a game update that left the working backups of the previous build. The recovery used to refuse to restore
 /// those backups (right) and then failed the start, so no ShroudForge mod ran; it now takes the game's own files,
 /// which the failed pass did not touch, as the new clean copy, and the game starts on them.
@@ -180,10 +180,9 @@ fn a_pass_that_fails_after_a_game_update_takes_the_updated_files_as_the_new_clea
     archive(&update, b"content of the updated game");
     install(&update, &game.0);
     let (header, resources) = (read(&game, "enshrouded.kfc"), read(&game, "enshrouded.kfc_resources"));
-    let settings = shroudforge_loader_config::paths::loader_config(&game.0);
-    let saved = fs::read(&settings).unwrap();
-    fs::remove_file(&settings).unwrap();
-    fs::create_dir(&settings).unwrap();
+    let (mods, aside) = (shroudforge_loader_config::paths::mods_dir(&game.0), game.0.join("mods-aside"));
+    fs::rename(&mods, &aside).unwrap();
+    fs::write(&mods, b"").unwrap();
 
     let error = run_startup(&game.0).unwrap_err().to_string();
     assert!(recover_failed_startup(&game.0, &error), "the game starts on its own files: {}", game.log());
@@ -201,9 +200,9 @@ fn a_pass_that_fails_after_a_game_update_takes_the_updated_files_as_the_new_clea
     assert!(record.get("recoveryError").is_none(), "{record}");
     // Review (0.2.0-dev.31.13): the record says the game's files were kept, not put back (Kiln's launcher words it so)
     assert_eq!(record["recovery"], "kept", "{record}");
-    // The next start with a working configuration applies over the new pair.
-    fs::remove_dir(&settings).unwrap();
-    fs::write(&settings, saved).unwrap();
+    // The next start with a mods folder applies over the new pair.
+    fs::remove_file(&mods).unwrap();
+    fs::rename(&aside, &mods).unwrap();
     run_startup(&game.0).unwrap();
     assert_eq!(game.record()["status"], "applied");
 }
@@ -262,9 +261,9 @@ fn a_hosted_start_after_a_game_update_with_legacy_toggle_keys_applies() {
         set_toggle_key(&game, "debugConsole", serde_json::json!(121)); // F10
         set_toggle_key(&game, "modloaderUi", serde_json::json!(120)); // F9
     }
-    // The configuration as kiln-win1 has it. A read converts the numbers too, so no step of a start stops on them.
+    // The configuration as kiln-win1 has it: until a start converts the numbers, they count as not set.
     let unconverted = shroudforge_loader_config::config::read_loader(&game.0).unwrap();
-    assert_eq!(unconverted["modules"]["worldEditor"]["toggleKey"], "Mouse:2", "{unconverted}");
+    assert_eq!(unconverted["modules"]["worldEditor"]["toggleKey"], "SDL:59", "{unconverted}");
 
     crate::run_post_install_migrations(&game.0).unwrap();
     let config = shroudforge_loader_config::config::read_loader(&game.0).unwrap();

@@ -39,8 +39,15 @@ mod tests {
 
     #[test]
     fn falls_back_to_english_when_the_config_is_unreadable() {
+        // Kiln layer: a file that is no JSON counts as absent (kiln_lenient_settings.rs), so the loader default applies
         let broken = game_dir(b"not json");
-        assert_eq!(read_ui_locale(&broken), "en");
+        assert_eq!(read_ui_locale(&broken), "en-GB");
         fs::remove_dir_all(broken).unwrap();
+        let unreadable = game_dir(b"{}");
+        let config_path = shroudforge_loader_config::paths::loader_config(&unreadable);
+        fs::remove_file(&config_path).unwrap();
+        fs::create_dir(&config_path).unwrap();
+        assert_eq!(read_ui_locale(&unreadable), "en");
+        fs::remove_dir_all(unreadable).unwrap();
     }
 }

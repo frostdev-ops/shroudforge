@@ -4,14 +4,6 @@ use std::{fs, io::Write, path::Path};
 pub fn write_json(path: &Path, value: &Value) -> Result<(), String> {
     let parent = path.parent().ok_or("missing config parent")?;
     fs::create_dir_all(parent).map_err(|e| e.to_string())?;
-    // Kiln layer: the settings file keeps what this release does not know (kiln_lenient_settings.rs)
-    let kept;
-    let value = if crate::kiln_settings::is_settings_file(path) {
-        kept = crate::kiln_settings::for_writing(path, value)?;
-        &kept
-    } else {
-        value
-    };
     let mut temporary = tempfile::NamedTempFile::new_in(parent).map_err(|e| e.to_string())?;
     temporary
         .write_all(&serde_json::to_vec_pretty(value).map_err(|e| e.to_string())?)

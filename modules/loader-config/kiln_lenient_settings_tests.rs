@@ -31,11 +31,12 @@ fn current() -> Value {
     read_loader_defaults().unwrap()
 }
 
-fn ignored_keys(root: &Path, value: Value) -> Vec<String> {
-    let merged = crate::read_loader_settings::over_defaults(Some(value)).unwrap();
-    let (used, ignored) = sanitize(root, merged).unwrap();
-    validate_document(root, crate::documents::LOADER, &used).unwrap();
-    let mut keys: Vec<String> = ignored.iter().map(|item| dotted(&item.path)).collect();
+/// The names of what a read of the file on disk ignores.
+fn ignored_keys(root: &Path) -> Vec<String> {
+    let used = read_loader(root).unwrap();
+    validate_document(root, LOADER, &used).unwrap();
+    let mut keys = Vec::new();
+    ignored(&read_loader_unvalidated(root).unwrap(), Some(&used), "", &mut keys);
     keys.sort();
     keys
 }
@@ -43,7 +44,8 @@ fn ignored_keys(root: &Path, value: Value) -> Vec<String> {
 #[test]
 fn the_defaults_of_this_release_are_taken_whole() {
     let root = game();
-    assert_eq!(ignored_keys(root.path(), current()), Vec::<String>::new());
+    put(root.path(), &current());
+    assert_eq!(ignored_keys(root.path()), Vec::<String>::new());
 }
 
 /// What a player who tried 1.9.0 came back with: every start failed on `general.discordRichPresence`.
@@ -57,7 +59,7 @@ fn the_settings_of_a_newer_release_are_read_and_stay_in_the_file() {
     newer["modules"]["sentry"]["consentVersion"] = json!(2);
     newer["modules"]["updates"]["automatic"]["serverService"] = json!("enshrouded");
     put(root.path(), &newer);
-    assert!(validate_document(root.path(), crate::documents::LOADER, &newer).is_err(), "upstream refuses it");
+    assert!(validate_document(root.path(), LOADER, &newer).is_err(), "upstream refuses it");
 
     let read = read_loader(root.path()).unwrap();
     assert_eq!(read["general"]["zoomPercent"], 90);
@@ -72,6 +74,14 @@ fn the_settings_of_a_newer_release_are_read_and_stay_in_the_file() {
     assert_eq!(written["modules"]["sentry"]["consentVersion"], 2);
     assert_eq!(written["modules"]["updates"]["automatic"]["serverService"], "enshrouded");
     assert_eq!(written["clientProfiles"], newer["clientProfiles"]);
+    // every value of it, but the storage folders that were not set
+    fn stays(file: &Value, written: &Value, at: &str) {
+        match file {
+            Value::Object(file) => file.iter().for_each(|(key, item)| stays(item, &written[key], &format!("{at}/{key}"))),
+            _ => assert!(written == file || at.starts_with("/paths/"), "{at}: {file} became {written}"),
+        }
+    }
+    stays(&newer, &written, "");
     // and nothing piles up over the next ones
     initialize_loader_config(root.path()).unwrap();
     assert_eq!(on_disk(root.path()), written);
@@ -90,7 +100,7 @@ fn unknown_keys_at_any_depth_are_ignored_and_kept_by_a_write() {
     newer["control"]["actions"]["futureAction"] = json!(false);
     put(root.path(), &newer);
     assert_eq!(
-        ignored_keys(root.path(), newer.clone()),
+        ignored_keys(root.path()),
         [
             "control.actions.futureAction",
             "general.futureA",
@@ -155,6 +165,51 @@ fn a_value_this_release_cannot_take_counts_as_not_set() {
     assert_eq!(on_disk(root.path())["logging"]["minimumLevel"], "LOUD");
 }
 
+/// Review: a list this release changed kept what it ignored in it only while the number of elements was the same.
+#[test]
+fn a_list_this_release_changes_keeps_the_elements_and_keys_it_ignores() {
+    let root = game();
+    let key = |code: u64| json!({"scancode": code, "label": "K", "emoji": "!", "text": "x"});
+    let mut newer = current();
+    let (mut future, unusable) = (key(60), key(5000));
+    future["futureD"] = json!("x");
+    newer["hotkeys"]["confirm"] = json!([unusable, future, key(61), "F9", key(61)]);
+    put(root.path(), &newer);
+    assert_eq!(read_loader(root.path()).unwrap()["hotkeys"]["confirm"], json!([key(60), key(61)]));
+
+    update_loader(root.path(), |config| {
+        let keys = config["hotkeys"]["confirm"].as_array_mut().unwrap();
+        keys.remove(1); // one goes, one comes
+        keys.push(key(62));
+        Ok(())
+    })
+    .unwrap();
+    let written = on_disk(root.path())["hotkeys"]["confirm"].as_array().unwrap().clone();
+    assert_eq!(written[..2], [future.clone(), key(62)]);
+    assert!(written.contains(&unusable) && written.contains(&json!("F9")), "{written:?}");
+    let read = read_loader(root.path()).unwrap();
+    let codes: Vec<_> = read["hotkeys"]["confirm"].as_array().unwrap().iter().map(|key| &key["scancode"]).collect();
+    assert_eq!(codes[..2], [60, 62], "what it wrote is what it reads");
+}
+
+/// A choice between nothing and an object (`oneOf`): the object is trimmed, not dropped.
+#[test]
+fn an_unknown_key_in_an_optional_object_takes_only_itself_out() {
+    let root = game();
+    let mut newer = current();
+    newer["catalog"]["provider"]["baseUrl"] = json!("https://mirror.example");
+    newer["catalog"]["provider"]["futureE"] = json!(true);
+    put(root.path(), &newer);
+    let read = read_loader(root.path()).unwrap();
+    assert_eq!(read["catalog"]["provider"]["baseUrl"], "https://mirror.example");
+    assert_eq!(ignored_keys(root.path()), ["catalog.provider.futureE"]);
+    // a key that holds the characters of a JSON pointer
+    newer["modules"]["modloaderUi"]["serverRights"]["groupLogSync"] = json!({"a/b~c": "yes", "Admins": true});
+    put(root.path(), &newer);
+    let read = read_loader(root.path()).unwrap();
+    assert_eq!(read["modules"]["modloaderUi"]["serverRights"]["groupLogSync"], json!({"Admins": true}));
+}
+
 #[test]
 fn no_shape_of_a_known_key_stops_a_read_or_a_start() {
     for (pointer, value) in [
@@ -189,7 +244,7 @@ fn no_shape_of_a_known_key_stops_a_read_or_a_start() {
         put(root.path(), &newer);
 
         let read = read_loader(root.path()).unwrap_or_else(|error| panic!("{pointer} {value}: {error}"));
-        validate_document(root.path(), crate::documents::LOADER, &read)
+        validate_document(root.path(), LOADER, &read)
             .unwrap_or_else(|error| panic!("{pointer} {value}: {error}"));
         initialize_loader_config(root.path()).unwrap_or_else(|error| panic!("{pointer} {value}: {error}"));
     }
@@ -224,6 +279,19 @@ fn a_second_broken_file_does_not_replace_the_first_copy() {
         .collect::<Vec<_>>();
     assert_eq!(copies.len(), 1, "{copies:?}");
     assert_eq!(fs::read(&copies[0]).unwrap(), b"later");
+}
+
+/// Review: the copy could not be made when something else had its name, and then no start got past the settings.
+#[test]
+fn a_folder_in_the_place_of_the_copy_does_not_stop_it() {
+    let root = game();
+    let kept = file(root.path()).with_file_name("modloader-config.json.broken");
+    fs::create_dir(&kept).unwrap();
+    fs::write(file(root.path()), b"{").unwrap();
+    let copy = keep_broken(&file(root.path())).unwrap().unwrap();
+    assert_ne!(copy, kept);
+    assert_eq!(fs::read(copy).unwrap(), b"{");
+    initialize_loader_config(root.path()).unwrap();
 }
 
 #[test]
@@ -309,6 +377,11 @@ fn a_server_settings_file_is_read_and_written_the_same_way() {
     let written: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
     assert_eq!(written["general"]["discordRichPresence"], true);
     assert_eq!(written["general"]["zoomPercent"], 75);
+    // an older server's settings, without what came since, and with a byte order mark
+    fs::write(&path, b"\xEF\xBB\xBF{\"general\":{\"zoomPercent\":80}}").unwrap();
+    let read = read_loader_file(root.path(), &path).unwrap();
+    assert_eq!(read["general"]["zoomPercent"], 80);
+    assert_eq!(read["modules"], current()["modules"]);
     fs::write(&path, b"{").unwrap();
     assert!(read_loader_file(root.path(), &path).is_err(), "a file picked by hand that is no JSON stays an error");
 }

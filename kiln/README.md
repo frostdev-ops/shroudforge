@@ -583,8 +583,8 @@ void shroudforge_set_pass_progress(shroudforge_pass_progress_fn progress, void* 
   `"enshrouded_server"`), so its `.kfc` and `.kfc_resources` output is byte-for-byte identical to a start-time pass and
   reused on the next game start.
 - It refuses to run if either `enshrouded.exe` or `enshrouded_server.exe` is running in the folder, acquires the update
-  queue mutex (Windows) and startup asset lock, runs only hosted migrations (never starts standalone
-  `shroudforge-updater.exe` or its controller), checks cooperative cancellation (including a newly started game process)
+  queue mutex (Windows) and startup asset lock, only reads the settings file (the game's own start converts and writes
+  it), never starts standalone `shroudforge-updater.exe` or its controller, checks cooperative cancellation (including a newly started game process)
   before each mod and right before `commit_assets()`, and recovers via `recover_failed_startup_for` on error or panic.
 - Return codes: `1` applied, `0` already applied / nothing to do, `2` canceled cleanly, `-1` busy, `-2` failed
   (`reason`). `kiln/build.sh` checks both exports; `kiln/check-contract.py` checks their Rust signatures against
@@ -601,12 +601,18 @@ A settings file never stops the mods now (`modules/loader-config/kiln_lenient_se
 
 - Keys this release does not know are ignored, at any depth. A value it cannot take (wrong type, unknown choice, out
   of range, a shortcut it cannot read) counts as not set: the default.
-- The file keeps them. Every write of it (`write_json`) puts the ignored keys and values back where this release did
-  not set something of its own. `paths.mods` of a newer client setup (`clientProfiles.active`) stays written as that
-  release wrote it, relative to the game folder, which 1.9.0 requires.
-- A file that is no JSON object counts as absent, and is copied to `modloader-config.json.broken` before it is replaced.
-- A start logs one warning with the running release and the ignored keys, once per release and set of keys
-  (`shroudforge/config/.kiln-settings-ignored`).
+- The file keeps them. A write (`update_loader`) changes in the file only what this release changed, also in a list, and
+  a storage folder written relative to the game folder stays so: 1.9.0 requires that of its client setups' `paths.mods`.
+- A file that is no JSON object counts as absent, and is copied to `modloader-config.json.broken` before it is replaced
+  (`.broken-<seconds>` when another copy has that name). A byte order mark is no damage, here and in a mod's `mod.json`,
+  `extended.mod.json`, locale files and Lua sources.
+- A file that cannot be written (read-only) is used as it is, with a warning.
+- The game's start logs one warning with the running release and the ignored keys, once per release and set of keys
+  (`shroudforge/config/.kiln-settings-ignored`). The pass before the start (`shroudforge_prepare_ahead`) leaves both the
+  file and that line to it, since Kiln's log shows ShroudForge's only from the game's start on.
+
+Still an error: a settings file that cannot be read at all (no permission), whose settings must not be replaced by
+defaults; `state.json` that is no JSON; `config/compatibility/rules.json` that is no valid rule file.
 
 The Modloader window Kiln opens is the player's own `shroudforge.exe` (upstream's build), and an installed ShroudForge
 driven by Kiln runs upstream's runtime: neither has this. What else 1.9.0 writes into `shroudforge/` reads here as

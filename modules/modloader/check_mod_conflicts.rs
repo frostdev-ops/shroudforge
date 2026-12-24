@@ -6,7 +6,9 @@ pub fn conflicts(env: &ModEnvironment) -> Result<HashMap<String, String>, String
     let root = env.game_dir().as_std_path();
     let path = crate::config::document_path(root, crate::documents::RULES);
     let value: Value = match std::fs::read(path) {
-        Ok(bytes) => serde_json::from_slice(&bytes).map_err(|e| e.to_string())?,
+        // Kiln layer: with or without a byte order mark
+        Ok(bytes) => serde_json::from_slice(crate::package_files::without_byte_order_mark(&bytes))
+            .map_err(|e| e.to_string())?,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
             serde_json::from_str(include_str!("conflicts/rules.json")).map_err(|e| e.to_string())?
         }

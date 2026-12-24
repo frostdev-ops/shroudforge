@@ -357,7 +357,7 @@ fn inspect_packages(root: &Path) -> (Vec<DllCandidate>, PackagePlan) {
         let packed = entry.pack_id.is_some();
         let directory = if entry.pack_id.is_some() { entry.key() } else { entry.id.clone() };
         let package = entry.path;
-        let raw = fs::read(package.join("mod.json"))
+        let raw = crate::package_files::read_package_file(&package, "mod.json")
             .ok()
             .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok());
         let mod_id = raw

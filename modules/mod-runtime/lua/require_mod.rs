@@ -116,7 +116,7 @@ impl RunnerState {
 
             drop(fs);
 
-            lua.load(chunk)
+            lua.load(without_byte_order_mark(&chunk))
                 .set_name(qualified_id)
                 .set_environment(mod_state.env.clone())
                 .into_function()?
@@ -163,7 +163,7 @@ impl RunnerState {
             let source = std::io::read_to_string(reader)
                 .map_err(|error| LuaError::module_load("src/mod.lua", error))?;
             drop(fs);
-            lua.load(source)
+            lua.load(without_byte_order_mark(&source))
                 .set_name(mod_id)
                 .set_environment(state.env.clone())
                 .into_function()?
@@ -174,6 +174,11 @@ impl RunnerState {
         self.loaded.borrow_mut().insert(key.clone(), value.clone());
         Ok(value)
     }
+}
+
+/// Kiln layer: Lua's own file loader skips a byte order mark; a source loaded from memory must not have one.
+fn without_byte_order_mark(source: &str) -> &str {
+    source.strip_prefix('\u{feff}').unwrap_or(source)
 }
 
 pub struct RunnerLocalState {

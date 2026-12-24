@@ -17,15 +17,9 @@ pub fn initialize_loader_config(root: &Path) -> Result<(), String> {
             let resolved = match path {
                 Value::Null => crate::paths::default_directory(&root, key)
                     .ok_or_else(|| format!("unknown storage path: {key}"))?,
-                Value::String(value) => {
-                    let path = Path::new(&value);
-                    if path.is_absolute() {
-                        path.to_path_buf()
-                    } else {
-                        let joined = root.join(path);
-                        joined.canonicalize().unwrap_or(joined)
-                    }
-                }
+                // Kiln layer: a folder named from the game folder stays written so (every reader joins the two): a
+                // newer ShroudForge refuses its client setups' mods folder written any other way
+                Value::String(_) => continue,
                 _ => return Err(format!("invalid storage path setting: {key}")),
             };
             config["paths"][key] = Value::String(resolved.to_string_lossy().into_owned());
