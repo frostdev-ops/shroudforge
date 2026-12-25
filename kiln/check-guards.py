@@ -5,7 +5,8 @@
 # clang-cl covers only the calls written in a __try (modules/game-runtime/native/guarded_access.h): a guard around plain
 # memory instructions is silently left out, and the fault it was for stops every ShroudForge mod. This checks both sides:
 #   1. the sources: every __try the DLL is built from is in GUARDS below, and holds no raw memory access;
-#   2. the DLL: every function in GUARDS has a structured exception handler with a scope in its unwind data.
+#   2. the DLL: every function in GUARDS has a structured exception handler with a scope in its unwind data, and a
+#      filter that notes the fault for Kiln's log (kiln/abi/guard_fault.h).
 # kiln/build.sh runs it on every build.
 #   python3 -I kiln/check-guards.py <kfc-runtime.dll> [<kfc-runtime.map>] [--dll-only]
 # The map (lld-link /map, kiln/native/CMakeLists.txt) defaults to the DLL's name with .map. --dll-only skips the sources.
@@ -152,6 +153,8 @@ class Image:
             first, last = self.u32(at + 8 + 16 * i), self.u32(at + 12 + 16 * i)
             if not rva <= first < last <= end:
                 return "a guarded scope outside the function"
+            if self.u32(at + 16 + 16 * i) == 1:  # EXCEPTION_EXECUTE_HANDLER itself instead of a filter function
+                return "it takes a fault without noting it: include guarded_access.h in front of the __try"
         return None
 
 
@@ -204,7 +207,8 @@ def main(argv):
     if "--dll-only" not in argv:
         check_sources(problems)
     if not pathlib.Path(map_file).is_file():
-        problems.append(f"{map_file}: no linker map, so the DLL's guards cannot be looked up")
+        problems.append(f"{map_file}: no linker map, so the DLL's guards cannot be looked up (the link writes both: "
+                        "delete the DLL and build again)")
         count = 0
     else:
         count = check_dll(dll, map_file, problems)

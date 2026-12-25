@@ -1,4 +1,5 @@
 #pragma once
+#include "guarded_access.h"
 #include <windows.h>
 #include <array>
 #include <cstddef>

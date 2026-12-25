@@ -565,6 +565,15 @@ shroudforge-api --lib native_bridge` under Wine (`a_fault_in_a_native_function_e
 `a_fault_in_shroudforges_own_code_goes_on_to_the_hosts_guard`, `a_fault_in_a_dlls_init_turns_that_mods_functions_off`,
 `the_guard_takes_errors_and_warnings_but_not_a_stack_overflow_a_corrupt_heap_or_a_fail_fast`).
 
+## The native runtime's guards (`kiln/abi/guard_fault.h`, 0.2.0-dev.33.34)
+
+`kfc-runtime.dll` reads the game's memory and calls its functions under `__try`; a fault there answers "no" and the
+runtime goes on. clang-cl covers only the calls in a `__try`, so every guarded body here is a call
+(`modules/game-runtime/native/guarded_access.h`), and `kiln/check-guards.py` stops `kiln/build.sh` when a guard is not in
+the built DLL. Each guard's first fault is noted and handed to the host by `KfcRuntimeNextGuardFault` (optional export;
+Kiln asks after every turn of the mods loop and writes one line per guard into `kiln.log`). Test:
+`cmake --build <dir> --target kfc-runtime-test-guards`, then `bin/kfc-runtime-test-guards.exe` under Wine.
+
 ## Pre-start asset pass and pass progress (`kiln/abi/prepare_ahead.h`)
 
 A host can run the start's ShroudForge startup asset pass outside the game (before the game starts, e.g. from Kiln's

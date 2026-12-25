@@ -95,7 +95,7 @@ python3 -I "$here/check-guards.py" "$nb/bin/kfc-runtime.dll" "$nb/bin/kfc-runtim
 # lookups (runtime_api.h) must be in the export table: upstream's build exports them through its dbghelp .def instead.
 native_exports=$(llvm-readobj --coff-exports "$nb/bin/kfc-runtime.dll")
 for sym in KfcRuntimeAbi KfcRuntimeInitialize KfcRuntimeTick KfcRuntimeShutdown KfcRuntimeStatus KfcRuntimeSetHost \
-    KfcRuntimeEcsConfigure KfcRuntimeDiagnostics; do
+    KfcRuntimeEcsConfigure KfcRuntimeDiagnostics KfcRuntimeNextGuardFault; do
   grep -qx "  Name: $sym" <<<"$native_exports" || { echo "kfc-runtime.dll does not export $sym" >&2; exit 1; }
 done
 

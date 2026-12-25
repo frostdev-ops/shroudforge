@@ -14,9 +14,11 @@
 #include "named-services/named_service_contract.h"
 #include "player-input/world_cursor_state.h"
 #include "voxels/voxel_request.h"
+#include "../../abi/guard_fault.h"
 
 #include <cstdio>
 #include <cstring>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -174,6 +176,36 @@ void registry_search() {
     check(discovery.Status().completed_passes == 1, "the search finishes its pass");
 }
 
+// What Kiln's log gets (kiln/abi/guard_fault.h): the first fault of each guard, once.
+void notes() {
+    Edge edge;
+    KfcRuntimeGuardFault fault{sizeof(KfcRuntimeGuardFault)};
+    std::uint8_t out[16]{};
+    check(!KfcRuntimeNextGuardFault(&fault), "nothing to say before a fault");
+    check(EcsImplementation::read_bytes(address(edge.first), out, 8) && !KfcRuntimeNextGuardFault(&fault), "a good read says nothing");
+    for (int again = 0; again < 3; ++again) EcsImplementation::read_bytes(address(edge.gone), out, 8);
+    ResourceImplementation::set_batch_count(reinterpret_cast<std::size_t*>(edge.gone), 1);
+    WorldRuntime::Implementation::safe_destroy(reinterpret_cast<WorldRuntime::Implementation::NativeDestroy>(edge.gone),
+        nullptr, nullptr, nullptr, 0);
+    KfcRuntimeGuardFault other{sizeof(KfcRuntimeGuardFault) - 8};
+    check(!KfcRuntimeNextGuardFault(&other) && !KfcRuntimeNextGuardFault(nullptr), "a size it does not know");
+    std::map<std::string, KfcRuntimeGuardFault> said;
+    while (said.size() < 100 && KfcRuntimeNextGuardFault(&fault)) said.emplace(fault.guard, fault);
+    for (const auto& [guard, one] : said) std::printf("  note %s 0x%X\n", guard.c_str(), one.code);
+    check(said.size() == 3, "three guards, one note each");
+    const auto& read = said["EcsImplementation::guarded_copy"];
+    const auto base = address(GetModuleHandleW(nullptr));
+    MEMORY_BASIC_INFORMATION memory{};
+    check(read.code == 0xC0000005 && read.params == 2 && read.info[0] == 0 && read.info[1] == address(edge.gone) &&
+        VirtualQuery(reinterpret_cast<const void*>(read.address), &memory, sizeof(memory)) &&
+        address(memory.AllocationBase) == base, "the read: its address, from the runtime's own code");
+    const auto& write = said["ResourceImplementation::set_batch_count"];
+    check(write.code == 0xC0000005 && write.info[0] == 1 && write.info[1] == address(edge.gone), "the write");
+    check(said["WorldRuntime::Implementation::safe_destroy"].address == address(edge.gone), "the game function's address");
+    EcsImplementation::read_bytes(address(edge.gone), out, 8);
+    check(!KfcRuntimeNextGuardFault(&fault), "said once");
+}
+
 // a fault no guard took: where, as offsets into this exe (its .map names them)
 LONG WINAPI report_fault(EXCEPTION_POINTERS* fault) {
     const auto base = address(GetModuleHandleW(nullptr));
@@ -186,12 +218,12 @@ LONG WINAPI report_fault(EXCEPTION_POINTERS* fault) {
     for (unsigned i = 0; i < count; ++i)
         std::printf("  frame +0x%llX\n", static_cast<unsigned long long>(address(frames[i]) - base));
     std::fflush(stdout);
-    return EXCEPTION_EXECUTE_HANDLER;
+    return 1;  // the handler: the process ends with the fault's code
 }
 
 struct Case { const char* name; void (*run)(); };
 constexpr Case cases[]{{"copies", copies}, {"outputs", outputs}, {"locks", locks}, {"calls", hooks_and_calls},
-    {"registry-search", registry_search}};
+    {"registry-search", registry_search}, {"notes", notes}};
 }
 
 int main(int argc, char** argv) {

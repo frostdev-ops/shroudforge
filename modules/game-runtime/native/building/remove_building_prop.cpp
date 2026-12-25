@@ -1,3 +1,4 @@
+#include "guarded_access.h"
 #include "building/building_request_state.h"
 #include "engine-context/world_context_state.h"
 #include "impact/submit_entity_destruction.h"
