@@ -718,7 +718,7 @@ static_assert(sizeof(Transform) == 56);
 using NativeCreate = std::uint32_t(__fastcall*)(const BuildingContext*, const std::uint64_t*,
     const float*, const float*, std::uint32_t, std::uint32_t, const std::uint64_t*);
 
-bool invoke(std::uintptr_t callback, const BuildingContext* context, const std::uint64_t* uuid,
+__declspec(noinline) bool invoke(std::uintptr_t callback, const BuildingContext* context, const std::uint64_t* uuid,
     const float* position, const float* rotation, std::uint32_t tracking,
     const std::uint64_t* auxiliary, std::uint32_t& output) {
     __try {

@@ -1,3 +1,4 @@
+#include "guarded_access.h"
 #include "loaded-resources/loaded_resource_state.h"
 
 using namespace ResourceImplementation;
@@ -52,22 +53,22 @@ bool copy_memory(std::uintptr_t address, void* destination, std::size_t size){
 
 // Caller buffers are copied only before or after original engine gates. The
 // count is published last, so failed output copies never publish partial rows.
-bool set_batch_count(std::size_t* actual, std::size_t count) noexcept{
-    __try { *actual = count; return true; }
+__declspec(noinline) bool set_batch_count(std::size_t* actual, std::size_t count) noexcept{
+    __try { KilnGuarded::store(actual, count); return true; }
     __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
 }
 
-bool publish_scalar_batch(const std::uint32_t* values, std::size_t count,
+__declspec(noinline) bool publish_scalar_batch(const std::uint32_t* values, std::size_t count,
     std::uint32_t* output, std::size_t* actual) noexcept{
     __try {
-        std::memcpy(output, values, count * sizeof(std::uint32_t));
-        *actual = count;
+        KilnGuarded::copy(output, values, count * sizeof(std::uint32_t));
+        KilnGuarded::store(actual, count);
         return true;
     } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
 }
 
-bool publish_resource_id(const KfcRuntimeResourceId& value, KfcRuntimeResourceId* output) noexcept{
-    __try { std::memcpy(output, &value, sizeof(value)); return true; }
+__declspec(noinline) bool publish_resource_id(const KfcRuntimeResourceId& value, KfcRuntimeResourceId* output) noexcept{
+    __try { KilnGuarded::copy_fixed<sizeof(value)>(output, &value); return true; }
     __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
 }
 

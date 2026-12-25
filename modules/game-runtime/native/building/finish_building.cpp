@@ -4,7 +4,7 @@
 using namespace WorldRuntime::Implementation;
 
 namespace WorldRuntime::Implementation {
-bool native_finish(void* context, bool complete){
+__declspec(noinline) bool native_finish(void* context, bool complete){
     const auto* profile = find_operation("runtime.world.entity.finish_building");
     const auto event_rva = KfcRuntimeCompatibility::EnshroudedClient::world_finish_event_id_rva;
     std::uint32_t event_id{};

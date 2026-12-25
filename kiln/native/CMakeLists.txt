@@ -39,6 +39,23 @@ get_filename_component(_kiln_root "${CMAKE_CURRENT_SOURCE_DIR}/../.." ABSOLUTE)
 target_compile_options(kfc-runtime PRIVATE "/clang:-ffile-prefix-map=${_kiln_root}=/shroudforge"
     "/clang:-ffile-prefix-map=${CMAKE_BINARY_DIR}=/build/shroudforge")
 target_link_options(kfc-runtime-dll PRIVATE /Brepro /pdbaltpath:%_PDB%)
+# The names of the DLL's functions, for kiln/check-guards.py (not shipped; the DLL is the same with or without it).
+target_link_options(kfc-runtime-dll PRIVATE "/map:${CMAKE_BINARY_DIR}/bin/kfc-runtime.map")
+
+# The runtime's guards over memory that is not there (guarded_access.h; 0.2.0-dev.33.34), linked from the runtime's own
+# objects. Wine or Windows, no game:
+#   cmake --build <dir> --target kfc-runtime-test-guards && wine <dir>/bin/kfc-runtime-test-guards.exe
+add_executable(kfc-runtime-test-guards EXCLUDE_FROM_ALL tests/guard_test.cpp $<TARGET_OBJECTS:kfc-runtime>)
+target_include_directories(kfc-runtime-test-guards PRIVATE $<TARGET_PROPERTY:kfc-runtime,INCLUDE_DIRECTORIES>)
+target_compile_features(kfc-runtime-test-guards PRIVATE cxx_std_20)
+target_compile_definitions(kfc-runtime-test-guards PRIVATE KFC_RUNTIME_BUILD WIN32_LEAN_AND_MEAN NOMINMAX)
+target_link_libraries(kfc-runtime-test-guards PRIVATE bcrypt Zydis shroudforge-game-profile-discovery)
+set_property(TARGET kfc-runtime-test-guards PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+set_target_properties(kfc-runtime-test-guards PROPERTIES RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin")
+target_link_options(kfc-runtime-test-guards PRIVATE "/map:${CMAKE_BINARY_DIR}/bin/kfc-runtime-test-guards.map")
+if(MSVC)
+    target_compile_options(kfc-runtime-test-guards PRIVATE /EHsc)
+endif()
 
 # Host interface of the engine-hook installer (abi/runtime_host.h): a Wine test with a stand-in game and a fake host.
 #   cmake --build <dir> --target kfc-runtime-test-engine-hooks && wine <dir>/bin/kfc-runtime-test-engine-hooks.exe

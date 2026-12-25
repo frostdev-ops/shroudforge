@@ -5,7 +5,7 @@
 using namespace WorldRuntime::Implementation;
 
 namespace WorldRuntime::Implementation {
-bool safe_destroy(NativeDestroy function, void* context, const EngineTransform* transform,
+__declspec(noinline) bool safe_destroy(NativeDestroy function, void* context, const EngineTransform* transform,
                   const float* bounds, std::uint32_t feedback){
     __try { function(context, transform, bounds, feedback); return true; }
     __except(EXCEPTION_EXECUTE_HANDLER) { return false; }

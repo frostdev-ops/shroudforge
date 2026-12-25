@@ -271,7 +271,7 @@ bool resolve_writer(std::uintptr_t root, WriterCode& output) {
     cached = result; output = std::move(result); return true;
 }
 
-bool invoke_write(std::uintptr_t callback, std::uintptr_t world,
+__declspec(noinline) bool invoke_write(std::uintptr_t callback, std::uintptr_t world,
     const std::uint16_t* values, std::size_t count, const std::uint32_t* dimensions, const std::int32_t* origin) {
     struct Span { const std::uint16_t* data; std::uint64_t count; } span{values, count};
     using Callback = void(__fastcall*)(void*, const Span*, const std::uint32_t*, const std::int32_t*);

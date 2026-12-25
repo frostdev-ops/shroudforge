@@ -1,3 +1,4 @@
+#include "guarded_access.h"
 #include "impact/resolve_registered_operation.h"
 #include "impact/owned_operation_arguments.h"
 #include "abi/runtime_api.h"
@@ -11,13 +12,13 @@ using ImpactRuntime::OwnedVm::Variable;
 using ImpactRuntime::OwnedVm::Arguments;
 using ImpactRuntime::OwnedVm::Context;
 
-bool readable_output(std::uint8_t* output){
-    __try { const volatile auto current = *output; (void)current; return true; }
+__declspec(noinline) bool readable_output(std::uint8_t* output){
+    __try { KilnGuarded::probe(output); return true; }
     __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
 }
 
-bool publish(std::uint8_t* output, std::uint8_t value){
-    __try { *output = value; return true; }
+__declspec(noinline) bool publish(std::uint8_t* output, std::uint8_t value){
+    __try { KilnGuarded::store(output, value); return true; }
     __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
 }
 }

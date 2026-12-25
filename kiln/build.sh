@@ -89,6 +89,8 @@ fi
 nice -n "$nice" cmake -S "$here/native" -B "$nb" -G Ninja -DCMAKE_TOOLCHAIN_FILE="$here/cmake/clang-cl-xwin.cmake" \
   -DCMAKE_BUILD_TYPE=Release -Wno-dev >/dev/null
 nice -n "$nice" cmake --build "$nb" --target kfc-runtime-dll >/dev/null
+# clang-cl leaves a guard out without a word when its body is not a call: look in the built DLL (kiln/check-guards.py).
+python3 -I "$here/check-guards.py" "$nb/bin/kfc-runtime.dll" "$nb/bin/kfc-runtime.map"
 # The functions kiln-shroudforge.dll looks up (KfcRuntimeSetHost: the host table, kiln/README.md) and the runtime's own
 # lookups (runtime_api.h) must be in the export table: upstream's build exports them through its dbghelp .def instead.
 native_exports=$(llvm-readobj --coff-exports "$nb/bin/kfc-runtime.dll")

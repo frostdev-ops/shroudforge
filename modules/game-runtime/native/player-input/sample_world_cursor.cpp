@@ -1,3 +1,4 @@
+#include "guarded_access.h"
 #include "player-input/world_cursor_state.h"
 #include "player-input/apply_building_input.h"
 #include "engine-context/observe_entity_manager.h"
@@ -6,9 +7,9 @@
 using namespace WorldRuntime::Implementation;
 
 namespace WorldRuntime::Implementation {
-bool copy_cursor_safely(const void* source, std::uint8_t* output){
+__declspec(noinline) bool copy_cursor_safely(const void* source, std::uint8_t* output){
     if (!source || !output) return false;
-    __try { std::memcpy(output, source, NativeCursorSize); return true; }
+    __try { KilnGuarded::copy_fixed<NativeCursorSize>(output, source); return true; }
     __except(EXCEPTION_EXECUTE_HANDLER) { return false; }
 }
 }
