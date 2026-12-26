@@ -588,8 +588,10 @@ pub use local_bridge::submit as request_remote_ui;
 mod read_network_allowlist;
 mod read_session_peers;
 mod report_network_health;
+mod report_steam_close;
 pub use read_network_allowlist::read_network_allowlist;
 pub use read_session_peers::{SessionPeers, SessionPlayer, SessionRole, read_session_peers};
 pub use report_network_health::{
     RemoteServerConnectionState, remote_server_connection_state, report_network_health,
 };
+pub use report_steam_close::report_steam_close;

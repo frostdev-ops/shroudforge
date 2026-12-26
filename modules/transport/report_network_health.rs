@@ -57,6 +57,10 @@ pub fn report_network_health(
     is_server: impl FnOnce() -> bool,
 ) {
     crate::service_tick(authorized_clients, restrict_network_clients);
+    // Kiln fork: the game is stopping, the network is not "waiting for Steam"
+    if crate::report_steam_close::steam_is_closed() {
+        return;
+    }
     let network = crate::status();
     let remote_server_peer = network
         .remote_dedicated_server_steam_id

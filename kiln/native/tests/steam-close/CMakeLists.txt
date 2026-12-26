@@ -15,11 +15,17 @@ target_include_directories(steam-close-test PRIVATE "${_root}/modules/game-runti
 target_compile_definitions(steam-close-test PRIVATE KFC_RUNTIME_BUILD WIN32_LEAN_AND_MEAN NOMINMAX)
 target_link_libraries(steam-close-test PRIVATE standin)
 
+# a game build that does not import the shutdown functions
+add_executable(no-import-test no_import_test.cpp "${STEAM_NETWORK}")
+target_include_directories(no-import-test PRIVATE "${_root}/modules/game-runtime/native")
+target_compile_definitions(no-import-test PRIVATE KFC_RUNTIME_BUILD WIN32_LEAN_AND_MEAN NOMINMAX)
+target_link_libraries(no-import-test PRIVATE standin)
+
 # loads a built kfc-runtime.dll
 add_executable(runtime-start-test runtime_start_test.cpp)
 target_link_libraries(runtime-start-test PRIVATE standin)
 
-foreach(_target standin steam-close-test runtime-start-test)
+foreach(_target standin steam-close-test no-import-test runtime-start-test)
     target_compile_features(${_target} PRIVATE cxx_std_20)
     target_compile_options(${_target} PRIVATE /EHsc /W3)
     set_property(TARGET ${_target} PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded")

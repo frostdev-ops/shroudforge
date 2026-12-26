@@ -64,6 +64,7 @@ impl IngameRuntime {
         tracing::debug!(target: "shroudforge::runtime", stage = "lua-runner", "Runtime startup stage completed");
         let is_server = runner.lua.app_data_ref::<AppState>().unwrap().is_server();
         let root = env.game_dir().as_std_path().to_path_buf();
+        shroudforge_steam_networking::report_steam_close(); // Kiln fork
         if loader_config
             .pointer("/modules/network/enabled")
             .and_then(serde_json::Value::as_bool)

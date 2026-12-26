@@ -43,6 +43,13 @@ bool is_server() {
     return std::wstring(path).ends_with(L"enshrouded_server.exe");
 }
 
+// what ShroudForge's log line is made of (looked up: a "before" file has no such export)
+long watched() {
+    const auto state = reinterpret_cast<int32_t (*)()>(
+        GetProcAddress(GetModuleHandleW(nullptr), "KfcRuntimeNetworkSteamClose"));
+    return state ? state() : -1;
+}
+
 // the game's own shutdown of Steam, through the game's own import
 void close_like_the_game() {
     if (is_server()) SteamGameServer_Shutdown();
@@ -142,6 +149,7 @@ int main(int argc, char** argv) {
     });
     for (int i = 0; i < 5000 && Standin_Calls() < 500; ++i) Sleep(1);
     check(Standin_Calls() >= 500, "before the close ShroudForge calls Steam", Standin_Calls());
+    check(watched() == 1, "before the close: watched", watched());
 
     close_like_the_game();
     const long at_return = Standin_Calls();
@@ -152,6 +160,7 @@ int main(int argc, char** argv) {
     check(Standin_Cut() == 0, "no call was inside Steam when the game closed it", Standin_Cut());
     check(Standin_Late() == 0, "no call reached Steam while or after it closed", Standin_Late());
     check(Standin_Calls() == at_return, "none after the game's shutdown returned", Standin_Calls() - at_return);
+    check(watched() == 2, "closed: said so", watched());
     uint64_t id{};
     unsigned char payload[8]{};
     uint64_t peer{};
