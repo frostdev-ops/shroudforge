@@ -1,4 +1,5 @@
 #include "abi/runtime_api.h"
+#include "steam_close.h" // Kiln fork: no Steam call while or after the game closes Steam
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
@@ -16,6 +17,7 @@
 #include <windows.h>
 
 namespace {
+using shroudforge_steam_close::SteamCall;
 constexpr int32_t k_ready = 1;
 constexpr int32_t k_steam_identity_type = 16;
 constexpr int32_t k_steam_identity_size = 8;
@@ -270,6 +272,8 @@ public:
             std::lock_guard lock(g_authorized_server_peers_mutex);
             if (!g_authorized_server_peers.contains(request->data.steam_id)) return;
         }
+        const SteamCall steam;
+        if (!steam) return;
         const auto api = resolve();
         if (!api.messages || !api.accept) return;
         api.accept(api.messages, *request);
@@ -321,6 +325,8 @@ extern "C" {
 KFC_RUNTIME_API int32_t __cdecl KfcRuntimeNetworkStatus(uint64_t* local_steam_id) {
     if (local_steam_id) *local_steam_id = 0;
     try {
+        const SteamCall steam;
+        if (!steam) return 0;
         const auto api = resolve();
         if (!ready(api)) return 0;
         if (local_steam_id && api.sockets && api.get_identity) {
@@ -345,6 +351,8 @@ KFC_RUNTIME_API void __cdecl KfcRuntimeNetworkServiceTick(
     const uint64_t* authorized_clients, size_t authorized_count, int32_t restrict_clients) {
     try {
         if (authorized_count > 256 || (authorized_count && !authorized_clients)) return;
+        const SteamCall steam;
+        if (!steam) return;
         const auto api = resolve();
         if (!ready(api)) return;
         const auto now = GetTickCount64();
@@ -371,6 +379,7 @@ KFC_RUNTIME_API void __cdecl KfcRuntimeNetworkServiceTick(
                 g_authorized_server_peers = std::set<uint64_t>(peers.begin(), peers.end());
             }
         }
+        if (SteamCall::closing()) return; // reading a long server log can outlast the game's wait
         if (!register_session_callback()) return;
         // Handle probes on both roles. The callback above accepts an inbound
         // Steam session before its messages become readable.
@@ -443,6 +452,8 @@ KFC_RUNTIME_API void __cdecl KfcRuntimeNetworkServiceStats(
 
 KFC_RUNTIME_API void __cdecl KfcRuntimeNetworkServiceShutdown() {
     if (!g_session_callback_registered.exchange(false, std::memory_order_acq_rel)) return;
+    const SteamCall steam;
+    if (!steam) return;
     const auto unregister_callback = steam_export<UnregisterCallback>("SteamAPI_UnregisterCallback");
     if (unregister_callback) unregister_callback(&g_session_request_callback);
 }
@@ -519,6 +530,8 @@ KFC_RUNTIME_API int32_t __cdecl KfcRuntimeNetworkSend(
     if (!peer_steam_id || size > k_max_message_bytes || (size && !payload) ||
         channel < 0 || channel > 65535) return -2;
     try {
+        const SteamCall steam;
+        if (!steam) return -1;
         const auto api = resolve();
         if (!ready(api)) return -1;
         const auto peer = identity(peer_steam_id);
@@ -530,6 +543,8 @@ KFC_RUNTIME_API int32_t __cdecl KfcRuntimeNetworkSend(
 KFC_RUNTIME_API int32_t __cdecl KfcRuntimeNetworkAccept(uint64_t peer_steam_id) {
     if (!peer_steam_id) return -2;
     try {
+        const SteamCall steam;
+        if (!steam) return -1;
         const auto api = resolve();
         if (!ready(api)) return -1;
         const auto peer = identity(peer_steam_id);
@@ -546,6 +561,8 @@ KFC_RUNTIME_API int32_t __cdecl KfcRuntimeNetworkReceive(
     *actual = 0;
     *reliable = 0;
     try {
+        const SteamCall steam;
+        if (!steam) return 0;
         const auto api = resolve();
         if (!ready(api)) return -1;
         SteamNetworkingMessagePrefix* message{};
