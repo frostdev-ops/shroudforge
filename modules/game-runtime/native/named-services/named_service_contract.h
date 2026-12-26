@@ -1,5 +1,6 @@
 #pragma once
 
+#include "guarded_access.h"
 #include "abi/runtime_api.h"
 #include "ecs/entity_session.h"
 #include "ecs/component_access.h"
@@ -39,9 +40,9 @@ struct Contract : BindingContract {
         normal_count{}, alternate_count{}, maximum_systems{};
 };
 
-template<class T> bool read(std::uintptr_t at, T& value) {
+template<class T> __declspec(noinline) bool read(std::uintptr_t at, T& value) {
     if (!at || at > UINTPTR_MAX - sizeof(value)) return false;
-    __try { std::memcpy(&value, reinterpret_cast<const void*>(at), sizeof(value)); return true; }
+    __try { KilnGuarded::copy_fixed<sizeof(value)>(&value, reinterpret_cast<const void*>(at)); return true; }
     __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
 }
 

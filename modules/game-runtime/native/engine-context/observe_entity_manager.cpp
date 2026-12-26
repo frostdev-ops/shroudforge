@@ -1,3 +1,4 @@
+#include "guarded_access.h"
 #include "engine-context/observe_entity_manager.h"
 #include "profiles/game_profile.h"
 #include "engine-context/world_context.h"
@@ -17,10 +18,9 @@ void __cdecl capture_entity_manager(void* lookup_context, void*) {
 
 using namespace GameThreadImplementation;
 
-namespace GameThreadDispatcher {
-void ObserveExecutionView(void* lookup_context, bool local_player) {
-    if (!lookup_context) return;
-    __try {
+namespace {
+// (Kiln fork: the guarded body, a call so that __try covers it; guarded_access.h)
+__declspec(noinline) void observe_manager(void* lookup_context, bool local_player) {
         const auto root = *static_cast<std::uintptr_t*>(lookup_context);
         if (!root) return;
         const auto manager = *reinterpret_cast<std::uintptr_t*>(root + KfcRuntimeCompatibility::EnshroudedClient::lookup_manager);
@@ -49,7 +49,14 @@ void ObserveExecutionView(void* lookup_context, bool local_player) {
             }
             last_manager_observation_ms.store(GetTickCount64(), std::memory_order_relaxed);
         }
-    } __except (EXCEPTION_EXECUTE_HANDLER) {}
+}
+}
+
+namespace GameThreadDispatcher {
+__declspec(noinline) void ObserveExecutionView(void* lookup_context, bool local_player) {
+    if (!lookup_context) return;
+    __try { KilnGuarded::unseen(observe_manager)(lookup_context, local_player); }
+    __except (EXCEPTION_EXECUTE_HANDLER) {}
 }
 
 std::uintptr_t EntityManager() { return entity_manager.load(std::memory_order_acquire); }

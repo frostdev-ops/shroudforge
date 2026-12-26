@@ -1,3 +1,4 @@
+#include "guarded_access.h"
 #include "engine-context/engine_context_state.h"
 
 using namespace EngineContextImplementation;
@@ -17,35 +18,38 @@ bool untracked_component(std::uintptr_t owner, std::uint16_t index,
     return ((a | b) & (std::uint64_t{1} << (index % 64))) == 0;
 }
 
-bool try_shared(std::uintptr_t address){
-    if (!address || address % alignof(LONG)) return false;
-    __try {
-        auto* lock = reinterpret_cast<volatile LONG*>(address);
-        const LONG current = *lock;
-        return current >= 0 && current < 0x7fffffff &&
-            InterlockedCompareExchange(lock, current + 1, current) == current;
-    } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+// (Kiln fork: the guarded body, a call so that __try covers it; guarded_access.h)
+static __declspec(noinline) bool take_shared(volatile LONG* lock) noexcept {
+    const LONG current = *lock;
+    return current >= 0 && current < 0x7fffffff &&
+        InterlockedCompareExchange(lock, current + 1, current) == current;
 }
 
-bool try_exclusive(std::uintptr_t address){
+__declspec(noinline) bool try_shared(std::uintptr_t address){
+    if (!address || address % alignof(LONG)) return false;
+    __try { return KilnGuarded::unseen(take_shared)(reinterpret_cast<volatile LONG*>(address)); }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+
+__declspec(noinline) bool try_exclusive(std::uintptr_t address){
     if (!address || address % alignof(LONG)) return false;
     __try {
-        return InterlockedCompareExchange(reinterpret_cast<volatile LONG*>(address),
+        return KilnGuarded::compare_exchange(reinterpret_cast<volatile LONG*>(address),
             static_cast<LONG>(0x80000000u), 0) == 0;
     } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
 }
 
-void release_shared(std::uintptr_t address) noexcept{
-    __try { InterlockedDecrement(reinterpret_cast<volatile LONG*>(address)); }
+__declspec(noinline) void release_shared(std::uintptr_t address) noexcept{
+    __try { KilnGuarded::decrement(reinterpret_cast<volatile LONG*>(address)); }
     __except (EXCEPTION_EXECUTE_HANDLER) {}
 }
 
-void release_exclusive(std::uintptr_t address) noexcept{
-    __try { InterlockedExchange(reinterpret_cast<volatile LONG*>(address), 0); }
+__declspec(noinline) void release_exclusive(std::uintptr_t address) noexcept{
+    __try { KilnGuarded::exchange(reinterpret_cast<volatile LONG*>(address), 0); }
     __except (EXCEPTION_EXECUTE_HANDLER) {}
 }
 
-bool tracking_call(std::uintptr_t function, const std::array<std::uint8_t, 33>& expected,
+__declspec(noinline) bool tracking_call(std::uintptr_t function, const std::array<std::uint8_t, 33>& expected,
                    std::uintptr_t manager, std::uintptr_t context, std::uintptr_t entity, std::uint16_t index){
     std::array<std::uint8_t, 33> bytes{};
     if (!read_span(function, bytes.data(), bytes.size()) || bytes != expected) return false;

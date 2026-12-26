@@ -32,7 +32,7 @@ bool plan_write_region(const std::int32_t* origin, const std::uint32_t* dimensio
     return true;
 }
 
-bool safe_read(NativeRead function, CellSpan* span, const std::uint32_t* dimensions,
+__declspec(noinline) bool safe_read(NativeRead function, CellSpan* span, const std::uint32_t* dimensions,
                const void* world, std::uint32_t mode, const std::int32_t* origin){
     __try { return function(span, dimensions, world, mode, origin); }
     __except(EXCEPTION_EXECUTE_HANDLER) { return false; }

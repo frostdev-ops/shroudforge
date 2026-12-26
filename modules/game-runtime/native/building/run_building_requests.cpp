@@ -1,3 +1,4 @@
+#include "guarded_access.h"
 #include "building/building_request_state.h"
 #include "engine-context/world_context_state.h"
 
@@ -13,7 +14,7 @@ void complete_entity_request(const std::shared_ptr<EntityRequest>& request, bool
     pending_entity_request.compare_exchange_strong(expected, {}, std::memory_order_acq_rel);
 }
 
-void execute_entity_request(const std::shared_ptr<EntityRequest>& request, void* execution_view, void* actor_frame){
+__declspec(noinline) void execute_entity_request(const std::shared_ptr<EntityRequest>& request, void* execution_view, void* actor_frame){
     if (!request || request->cancelled.load(std::memory_order_acquire) || request->done.load(std::memory_order_acquire)) return;
     if (request->kind == EntityRequest::Kind::Spawn) {
         // Spawn is published only by the named, session-pinned queue adapter.

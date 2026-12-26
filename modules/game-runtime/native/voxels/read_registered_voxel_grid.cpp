@@ -1,3 +1,4 @@
+#include "guarded_access.h"
 #include "voxels/read_registered_voxel_grid.h"
 #include "voxels/voxel_request.h"
 #include "named-services/named_service_contract.h"
@@ -72,21 +73,23 @@ struct alignas(16) Point {
     bool operator==(const Point&) const = default;
 };
 
-bool acquire_world_reader(std::uintptr_t address) {
+// (Kiln fork: the guarded body, a call so that __try covers it; guarded_access.h)
+__declspec(noinline) bool take_world_reader(volatile LONG* lock) noexcept {
+    const auto current = static_cast<std::uint32_t>(*lock);
+    return current < 0xffff &&
+        static_cast<std::uint32_t>(InterlockedCompareExchange(lock,
+            static_cast<LONG>(current + 1), static_cast<LONG>(current))) == current;
+}
+__declspec(noinline) bool acquire_world_reader(std::uintptr_t address) {
     if (!address || address % alignof(LONG)) return false;
-    __try {
-        auto* lock = reinterpret_cast<volatile LONG*>(address);
-        const auto current = static_cast<std::uint32_t>(*lock);
-        return current < 0xffff &&
-            static_cast<std::uint32_t>(InterlockedCompareExchange(lock,
-                static_cast<LONG>(current + 1), static_cast<LONG>(current))) == current;
-    } __except (EXCEPTION_EXECUTE_HANDLER) {
+    __try { return KilnGuarded::unseen(take_world_reader)(reinterpret_cast<volatile LONG*>(address)); }
+    __except (EXCEPTION_EXECUTE_HANDLER) {
         reader_fault.store(true, std::memory_order_release);
         return false;
     }
 }
-void release_world_reader(std::uintptr_t address) noexcept {
-    __try { InterlockedDecrement(reinterpret_cast<volatile LONG*>(address)); }
+__declspec(noinline) void release_world_reader(std::uintptr_t address) noexcept {
+    __try { KilnGuarded::decrement(reinterpret_cast<volatile LONG*>(address)); }
     __except (EXCEPTION_EXECUTE_HANDLER) { reader_fault.store(true, std::memory_order_release); }
 }
 struct WorldReader {
@@ -225,17 +228,17 @@ bool revalidate(const BindingContract& grid_binding, const BindingContract& worl
     return true;
 }
 
-bool invoke_origin(std::uintptr_t callback, Point* output, std::uintptr_t wrapper, void*& returned) {
+__declspec(noinline) bool invoke_origin(std::uintptr_t callback, Point* output, std::uintptr_t wrapper, void*& returned) {
     using Callback = void*(__fastcall*)(Point*, const void*);
     __try { returned = reinterpret_cast<Callback>(callback)(output, reinterpret_cast<const void*>(wrapper)); return true; }
     __except (EXCEPTION_EXECUTE_HANDLER) { reader_fault.store(true, std::memory_order_release); return false; }
 }
-bool invoke_ready(std::uintptr_t callback, std::uintptr_t wrapper, const Point* point, bool& ready) {
+__declspec(noinline) bool invoke_ready(std::uintptr_t callback, std::uintptr_t wrapper, const Point* point, bool& ready) {
     using Callback = bool(__fastcall*)(const void*, const Point*);
     __try { ready = reinterpret_cast<Callback>(callback)(reinterpret_cast<const void*>(wrapper), point); return true; }
     __except (EXCEPTION_EXECUTE_HANDLER) { reader_fault.store(true, std::memory_order_release); return false; }
 }
-bool invoke_read(std::uintptr_t callback, Request* request, std::uintptr_t wrapper, bool& read) {
+__declspec(noinline) bool invoke_read(std::uintptr_t callback, Request* request, std::uintptr_t wrapper, bool& read) {
     using Callback = bool(__fastcall*)(Request*, const void*);
     __try { read = reinterpret_cast<Callback>(callback)(request, reinterpret_cast<const void*>(wrapper)); return true; }
     __except (EXCEPTION_EXECUTE_HANDLER) { reader_fault.store(true, std::memory_order_release); return false; }

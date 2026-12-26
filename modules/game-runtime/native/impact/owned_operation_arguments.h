@@ -1,4 +1,5 @@
 #pragma once
+#include "guarded_access.h"
 #include <windows.h>
 #include <array>
 #include <cstddef>
@@ -32,7 +33,7 @@ struct Context {
 static_assert(sizeof(Context) == 56 && offsetof(Context, data) == 16 &&
     offsetof(Context, execution_context) == 48);
 
-inline bool Invoke(std::uintptr_t callback, void* result, const Arguments* arguments,
+__declspec(noinline) inline bool Invoke(std::uintptr_t callback, void* result, const Arguments* arguments,
     const Context* context, void*& returned) {
     using Callback = void*(__fastcall*)(void*, const void*, const void*);
     __try {

@@ -1,12 +1,13 @@
+#include "guarded_access.h"
 #include "loaded-resources/loaded_resource_state.h"
 #include <intrin.h>
 
 using namespace ResourceImplementation;
 
 namespace ResourceImplementation {
-bool compare_exchange_bits(std::uintptr_t address, std::size_t width, std::uint64_t expected,
+// (Kiln fork: the guarded body, a call so that __try covers it; guarded_access.h)
+static __declspec(noinline) bool exchange_bits(std::uintptr_t address, std::size_t width, std::uint64_t expected,
     std::uint64_t desired, std::uint64_t& observed) noexcept{
-    __try {
         switch (width) {
         case 1:
             observed = static_cast<unsigned char>(_InterlockedCompareExchange8(
@@ -26,23 +27,28 @@ bool compare_exchange_bits(std::uintptr_t address, std::size_t width, std::uint6
             return true;
         default: return false;
         }
-    } __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
+}
+
+__declspec(noinline) bool compare_exchange_bits(std::uintptr_t address, std::size_t width, std::uint64_t expected,
+    std::uint64_t desired, std::uint64_t& observed) noexcept{
+    __try { return KilnGuarded::unseen(exchange_bits)(address, width, expected, desired, observed); }
+    __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
 }
 
 // Caller-owned full-resource expectations are captured before original gates.
 // Native wrappers reject invalid pointers without leaving an exception across
 // the ABI. These bounded helpers allocate nothing and do not query host locks.
-bool copy_expected_snapshot(const void* source, unsigned char* destination, std::size_t size) noexcept{
+__declspec(noinline) bool copy_expected_snapshot(const void* source, unsigned char* destination, std::size_t size) noexcept{
     const auto address = reinterpret_cast<std::uintptr_t>(source);
     if (!source || !destination || !size || size > UINTPTR_MAX - address) return false;
-    __try { std::memcpy(destination, source, size); return true; }
+    __try { KilnGuarded::copy(destination, source, size); return true; }
     __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
 }
 
-bool snapshot_matches(std::uintptr_t address, const unsigned char* expected, std::size_t size) noexcept{
+__declspec(noinline) bool snapshot_matches(std::uintptr_t address, const unsigned char* expected, std::size_t size) noexcept{
     if (!size) return true;
     if (!address || !expected || size > UINTPTR_MAX - address) return false;
-    __try { return std::memcmp(reinterpret_cast<const void*>(address), expected, size) == 0; }
+    __try { return KilnGuarded::equal(reinterpret_cast<const void*>(address), expected, size); }
     __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
 }
 

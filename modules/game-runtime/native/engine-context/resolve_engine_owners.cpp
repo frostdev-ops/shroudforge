@@ -1,3 +1,4 @@
+#include "guarded_access.h"
 #include "engine-context/engine_context_state.h"
 
 using namespace EngineContextImplementation;
@@ -13,9 +14,9 @@ nlohmann::json system_dependency_layout;
 
 nlohmann::json service_layout;
 
-bool read_span(std::uintptr_t address, void* output, std::size_t size){
+__declspec(noinline) bool read_span(std::uintptr_t address, void* output, std::size_t size){
     if (!address || address > UINTPTR_MAX - size) return false;
-    __try { std::memcpy(output, reinterpret_cast<const void*>(address), size); return true; }
+    __try { KilnGuarded::copy(output, reinterpret_cast<const void*>(address), size); return true; }
     __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
 }
 

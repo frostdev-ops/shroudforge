@@ -1,3 +1,4 @@
+#include "guarded_access.h"
 #include "ecs/ecs_session_state.h"
 
 namespace EcsImplementation {
@@ -48,9 +49,9 @@ bool readable(std::uintptr_t address, std::size_t size){
 // same fault containment, but copy directly under SEH; callers still validate
 // externally supplied ranges where required and invalid/stale pointers fail
 // closed on an access violation.
-bool guarded_copy(void* destination, const void* source, std::size_t size){
+__declspec(noinline) bool guarded_copy(void* destination, const void* source, std::size_t size){
     __try {
-        std::memcpy(destination, source, size);
+        KilnGuarded::copy(destination, source, size);
         return true;
     } __except (EXCEPTION_EXECUTE_HANDLER) {
         return false;

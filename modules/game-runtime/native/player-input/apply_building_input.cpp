@@ -1,3 +1,4 @@
+#include "guarded_access.h"
 #include "player-input/apply_building_input.h"
 #include "ecs/component_access.h"
 #include "engine-context/world_context.h"
@@ -44,13 +45,9 @@ bool available() {
     return input && version && WorldRuntime::OperationAvailable("runtime.world.cursor.get");
 }
 
-bool apply(void* cursor, void* execution_view, Command& cmd) {
-    auto input = static_cast<std::uint8_t*>(cursor) - CursorOffset;
-    std::uintptr_t version_address{};
-    for (const auto& op : KfcRuntimeCompatibility::EnshroudedClient::runtime_operations)
-        if (op.name == "runtime.world.building.version" && op.available)
-            version_address = reinterpret_cast<std::uintptr_t>(GetModuleHandleW(nullptr)) + op.function_rva;
-    __try {
+// (Kiln fork: the guarded body, a call so that __try covers it; guarded_access.h)
+__declspec(noinline) bool apply_input(std::uint8_t* input, std::uintptr_t version_address, void* execution_view,
+                                      Command& cmd) {
         if (!version_address || !execution_view) return false;
         using Version = std::uint32_t (__fastcall*)(void*);
         const auto version = reinterpret_cast<Version>(version_address)(execution_view);
@@ -112,7 +109,16 @@ bool apply(void* cursor, void* execution_view, Command& cmd) {
         }
         cmd.input = reinterpret_cast<std::uintptr_t>(input);
         return true;
-    } __except(EXCEPTION_EXECUTE_HANDLER) { cmd.status = 5; return false; }
+}
+
+__declspec(noinline) bool apply(void* cursor, void* execution_view, Command& cmd) {
+    auto input = static_cast<std::uint8_t*>(cursor) - CursorOffset;
+    std::uintptr_t version_address{};
+    for (const auto& op : KfcRuntimeCompatibility::EnshroudedClient::runtime_operations)
+        if (op.name == "runtime.world.building.version" && op.available)
+            version_address = reinterpret_cast<std::uintptr_t>(GetModuleHandleW(nullptr)) + op.function_rva;
+    __try { return KilnGuarded::unseen(apply_input)(input, version_address, execution_view, cmd); }
+    __except(EXCEPTION_EXECUTE_HANDLER) { cmd.status = 5; return false; }
 }
 }
 

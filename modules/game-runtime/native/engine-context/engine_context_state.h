@@ -1,5 +1,6 @@
 #pragma once
 
+#include "guarded_access.h"
 #include "engine-context/engine_owners.h"
 #include "engine-context/hold_resource_lifetime.h"
 #include "engine-context/lock_scene_access.h"
@@ -73,9 +74,9 @@ extern nlohmann::json system_dependency_layout;
 
 extern nlohmann::json service_layout;
 
-template<class T> bool read(std::uintptr_t address, T& value) {
+template<class T> __declspec(noinline) bool read(std::uintptr_t address, T& value) {
     if (!address || address > UINTPTR_MAX - sizeof(value)) return false;
-    __try { std::memcpy(&value, reinterpret_cast<const void*>(address), sizeof(value)); return true; }
+    __try { KilnGuarded::copy_fixed<sizeof(value)>(&value, reinterpret_cast<const void*>(address)); return true; }
     __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
 }
 

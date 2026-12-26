@@ -1,10 +1,11 @@
+#include "guarded_access.h"
 #include "named-services/named_service_contract.h"
 
 using namespace NamedServiceImplementation;
 
 namespace NamedServiceImplementation {
-bool copy(void* to, const void* from, std::size_t size){
-    __try { std::memcpy(to, from, size); return true; }
+__declspec(noinline) bool copy(void* to, const void* from, std::size_t size){
+    __try { KilnGuarded::copy(to, from, size); return true; }
     __except (EXCEPTION_EXECUTE_HANDLER) { return false; }
 }
 

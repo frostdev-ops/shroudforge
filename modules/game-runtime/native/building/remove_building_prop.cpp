@@ -1,3 +1,4 @@
+#include "guarded_access.h"
 #include "building/building_request_state.h"
 #include "engine-context/world_context_state.h"
 #include "impact/submit_entity_destruction.h"
@@ -5,7 +6,7 @@
 using namespace WorldRuntime::Implementation;
 
 namespace WorldRuntime::Implementation {
-bool safe_destroy(NativeDestroy function, void* context, const EngineTransform* transform,
+__declspec(noinline) bool safe_destroy(NativeDestroy function, void* context, const EngineTransform* transform,
                   const float* bounds, std::uint32_t feedback){
     __try { function(context, transform, bounds, feedback); return true; }
     __except(EXCEPTION_EXECUTE_HANDLER) { return false; }
