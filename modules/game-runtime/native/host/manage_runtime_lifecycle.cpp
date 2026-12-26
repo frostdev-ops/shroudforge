@@ -21,6 +21,7 @@ KFC_RUNTIME_API unsigned __cdecl KfcRuntimeAbi() { return KFC_RUNTIME_ABI_VERSIO
 
 KFC_RUNTIME_API bool __cdecl KfcRuntimeInitialize() {
     try {
+        KfcRuntimeNetworkSteamClose(); // Kiln fork: here, not on the mods thread (modules/transport/native/steam_close.h)
         const auto initialized = EcsRuntime::Initialize();
         ResourceRuntime::Initialize();
         NativeMainMenu::Initialize();

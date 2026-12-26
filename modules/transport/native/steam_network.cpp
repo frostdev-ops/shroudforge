@@ -458,6 +458,11 @@ KFC_RUNTIME_API void __cdecl KfcRuntimeNetworkServiceShutdown() {
     if (unregister_callback) unregister_callback(&g_session_request_callback);
 }
 
+// Kiln fork (steam_close.h)
+KFC_RUNTIME_API int32_t __cdecl KfcRuntimeNetworkSteamClose() {
+    return shroudforge_steam_close::state(is_dedicated_server());
+}
+
 KFC_RUNTIME_API int32_t __cdecl KfcRuntimeNetworkLocalServer(uint64_t* server_steam_id) {
     if (!server_steam_id || is_dedicated_server()) return 0;
     *server_steam_id = 0;

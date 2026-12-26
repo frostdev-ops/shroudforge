@@ -51,6 +51,10 @@ KFC_RUNTIME_API void KFC_RUNTIME_CALL KfcRuntimeNetworkServiceStats(
     uint64_t* last_round_trip_ms, int32_t* last_send_result,
     uint64_t* probe_timeouts);
 KFC_RUNTIME_API void KFC_RUNTIME_CALL KfcRuntimeNetworkServiceShutdown(void);
+/* Kiln fork (modules/transport/native/steam_close.h): the game's own shutdown of Steam ends this runtime's Steam calls.
+ * 1 watched, 2 the game has closed Steam, 0 this game does not import that function. The first call, which is
+ * KfcRuntimeInitialize's, changes the game's import table. */
+KFC_RUNTIME_API int32_t KFC_RUNTIME_CALL KfcRuntimeNetworkSteamClose(void);
 /* Optional local-host discovery. A dedicated server publishes its current
  * Steam identity through a session-scoped mapping; clients read it here. */
 KFC_RUNTIME_API int32_t KFC_RUNTIME_CALL KfcRuntimeNetworkLocalServer(uint64_t* server_steam_id);

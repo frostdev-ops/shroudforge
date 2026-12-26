@@ -6,13 +6,18 @@
 // valid-looking interface, writes into a closed pipe and Steam ends the process ("BWrite failed", "Fatal assert;
 // application exiting", exit code 1).
 //
-// Everything in steam_network.cpp that calls Steam holds a SteamCall. The first one points the game's own import of the
-// shutdown functions here: no further call starts, the ones inside Steam return, and only then does the game's call
-// reach Steam. No lock is held while Steam runs. A game process starts Steam once, so it stays closed.
+// Everything in steam_network.cpp that calls Steam holds a SteamCall. The game's own import of the shutdown functions
+// points here: no further call starts, the ones inside Steam return, and only then does the game's call reach Steam. No
+// lock is held while Steam runs. A game process starts Steam once, so it stays closed.
+//
+// The import is changed in KfcRuntimeInitialize, on the thread that starts the runtime, not by the mods thread's first
+// Steam call: Kiln's own services change other imports on the same memory page while the mods thread starts, and each
+// makes the page read-only again after its write. Two at once: one of them writes to a read-only page.
 #pragma once
 #include <windows.h>
 #include <chrono>
 #include <condition_variable>
+#include <cstdint>
 #include <cstring>
 #include <mutex>
 
@@ -75,6 +80,15 @@ inline void watch_the_shutdown() {
         redirect("SteamGameServer_Shutdown", &close_server, g_server_shutdown);
         redirect("SteamAPI_Shutdown", &close_client, g_client_shutdown);
     });
+}
+
+// 1: the game's shutdown of Steam comes here first; 2: it has come; 0: this game does not import the function, and a
+// Steam call during the game's stop is as possible as in upstream's runtime.
+inline std::int32_t state(bool server) {
+    watch_the_shutdown();
+    std::lock_guard lock(g_mutex);
+    if (g_closed) return 2;
+    return (server ? g_server_shutdown : g_client_shutdown) ? 1 : 0;
 }
 
 // Held around Steam calls; false once the game is closing Steam.

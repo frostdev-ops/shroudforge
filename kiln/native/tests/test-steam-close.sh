@@ -4,6 +4,7 @@
 # stand-in steam_api64.dll is the only Steam there is.
 #   kiln/native/tests/test-steam-close.sh [OUT]     OUT default ${KILN_OUT:-kiln/out}/tests
 # STEAM_NETWORK=<absolute file> tests another version of modules/transport/native/steam_network.cpp.
+# KFC_RUNTIME_DLL=<file> also starts that build of the runtime (steam-close/runtime_start_test.cpp).
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 root=$(cd "$here/../../.." && pwd)
@@ -11,7 +12,7 @@ out=$(mkdir -p "${1:-${KILN_OUT:-$root/kiln/out}/tests}" && cd "${1:-${KILN_OUT:
 cmake -S "$here/steam-close" -B "$out" -G Ninja -DCMAKE_TOOLCHAIN_FILE="$root/kiln/cmake/clang-cl-xwin.cmake" \
   -DCMAKE_BUILD_TYPE=Release -DSTEAM_NETWORK="${STEAM_NETWORK:-$root/modules/transport/native/steam_network.cpp}" \
   -Wno-dev >/dev/null
-cmake --build "$out" >/dev/null
+cmake --build "$out" > "$out/build.log" || { tail -n 40 "$out/build.log"; exit 1; }
 
 export WINEPREFIX=$out/wineprefix WINEDEBUG=-all WINEDLLOVERRIDES="mscoree=;mshtml=;winedbg.exe=d"
 # no window may reach a desktop: an unset WAYLAND_DISPLAY means the desktop's wayland-0
@@ -32,4 +33,12 @@ for role in enshrouded_server enshrouded; do
   timeout 120 wine "$dir/$role.exe" || result=1
 done
 timeout 120 wine "$out/run/enshrouded_server/enshrouded_server.exe" stuck || result=1
+if [[ -n ${KFC_RUNTIME_DLL:-} ]]; then
+  dir=$out/run/runtime-start
+  mkdir -p "$dir"
+  cp "$out/bin/runtime-start-test.exe" "$dir/enshrouded_server.exe"
+  cp "$out/bin/steam_api64.dll" "$dir/"
+  cp "$KFC_RUNTIME_DLL" "$dir/kfc-runtime.dll"
+  timeout 120 wine "$dir/enshrouded_server.exe" kfc-runtime.dll || result=1
+fi
 exit "$result"

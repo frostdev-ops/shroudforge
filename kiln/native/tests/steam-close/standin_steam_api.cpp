@@ -12,7 +12,7 @@
 
 namespace {
 std::atomic<bool> g_closing{false};
-std::atomic<long> g_inside{0}, g_calls{0}, g_late{0}, g_cut{0};
+std::atomic<long> g_inside{0}, g_calls{0}, g_late{0}, g_cut{0}, g_closes{0};
 std::atomic<long> g_call_ms{0}, g_close_ms{0}, g_stuck_ms{0};
 std::atomic<void*> g_callback{nullptr};
 int g_interface;
@@ -29,6 +29,7 @@ struct PipeCall {
 };
 
 void close_steam() {
+    g_closes.fetch_add(1);
     g_closing.store(true);
     g_cut.fetch_add(g_inside.load());  // still inside when the pipe goes
     Sleep(static_cast<DWORD>(g_close_ms.load()));
@@ -42,6 +43,7 @@ STANDIN_API long Standin_Calls() { return g_calls; }
 STANDIN_API long Standin_Late() { return g_late; }
 STANDIN_API long Standin_Cut() { return g_cut; }
 STANDIN_API long Standin_Inside() { return g_inside; }
+STANDIN_API long Standin_Closes() { return g_closes; }
 
 // Steam's callback pump: one session request for `peer`, to the registered CCallbackBase (MSVC vtable: Run(void*) is
 // slot 1).
