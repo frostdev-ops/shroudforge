@@ -108,11 +108,6 @@ public:
     SteamCall(const SteamCall&) = delete;
     SteamCall& operator=(const SteamCall&) = delete;
     explicit operator bool() const { return open_; }
-    // for a holder that did something slow: the game may have stopped waiting for it (k_longest_call)
-    static bool closing() {
-        std::lock_guard lock(g_mutex);
-        return g_closed;
-    }
 
 private:
     bool open_{};

@@ -33,6 +33,7 @@ for role in enshrouded_server enshrouded; do
   timeout 120 wine "$dir/$role.exe" || result=1
 done
 timeout 120 wine "$out/run/enshrouded_server/enshrouded_server.exe" stuck || result=1
+timeout 120 wine "$out/run/enshrouded_server/enshrouded_server.exe" log || result=1
 if [[ -n ${KFC_RUNTIME_DLL:-} ]]; then
   dir=$out/run/runtime-start
   mkdir -p "$dir"

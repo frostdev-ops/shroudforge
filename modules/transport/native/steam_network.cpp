@@ -10,6 +10,7 @@
 #include <iterator>
 #include <map>
 #include <mutex>
+#include <optional>
 #include <set>
 #include <string>
 #include <string_view>
@@ -351,8 +352,8 @@ KFC_RUNTIME_API void __cdecl KfcRuntimeNetworkServiceTick(
     const uint64_t* authorized_clients, size_t authorized_count, int32_t restrict_clients) {
     try {
         if (authorized_count > 256 || (authorized_count && !authorized_clients)) return;
-        const SteamCall steam;
-        if (!steam) return;
+        std::optional<SteamCall> steam(std::in_place);
+        if (!*steam) return;
         const auto api = resolve();
         if (!ready(api)) return;
         const auto now = GetTickCount64();
@@ -366,6 +367,7 @@ KFC_RUNTIME_API void __cdecl KfcRuntimeNetworkServiceTick(
             }
         }
         if (is_dedicated_server()) {
+            steam.reset(); // no Steam call: the game's stop need not wait while a long server log is read
             if (!read_authenticated_server_peers(peers)) peers.clear();
             if (restrict_clients) {
                 std::set<uint64_t> allowed;
@@ -378,8 +380,9 @@ KFC_RUNTIME_API void __cdecl KfcRuntimeNetworkServiceTick(
                 std::lock_guard lock(g_authorized_server_peers_mutex);
                 g_authorized_server_peers = std::set<uint64_t>(peers.begin(), peers.end());
             }
+            steam.emplace();
+            if (!*steam) return;
         }
-        if (SteamCall::closing()) return; // reading a long server log can outlast the game's wait
         if (!register_session_callback()) return;
         // Handle probes on both roles. The callback above accepts an inbound
         // Steam session before its messages become readable.

@@ -3,13 +3,16 @@
 // after it (modules/transport/native/steam_close.h). This program is the game: it imports the two shutdown functions as
 // the game does, calls steam_network.cpp from several threads and closes Steam in the middle. The role comes from the
 // exe's name, as in the runtime: enshrouded_server.exe or enshrouded.exe. "stuck": one Steam call that does not return
-// in time must not hang the stop. Run: ../test-steam-close.sh.
+// in time must not hang the stop. "log": a stop while the service reads a long server log does not wait for that.
+// Run: ../test-steam-close.sh.
 #include "abi/runtime_api.h"
 #include <windows.h>
 #include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <string>
 #include <thread>
 #include <vector>
@@ -72,11 +75,48 @@ int stuck_call() {
     stuck.join();
     return g_failures ? 1 : 0;
 }
+
+long tick_ms() {
+    const auto began = std::chrono::steady_clock::now();
+    KfcRuntimeNetworkServiceTick(nullptr, 0, 0);
+    return static_cast<long>(std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now() - began).count());
+}
+
+int long_log() {
+    wchar_t exe[MAX_PATH]{};
+    GetModuleFileNameW(nullptr, exe, MAX_PATH);
+    const auto file = std::filesystem::path(exe).parent_path() / "logs" / "enshrouded_server.log";
+    std::string lines;
+    while (lines.size() < 20'000'000) lines += "[session] a line of a server that has run for many weeks, nothing in it\n";
+    long reads{};
+    for (int i = 0; i < 40 && reads < 600; ++i) {
+        std::ofstream(file, std::ios::app | std::ios::binary) << lines;
+        reads = tick_ms();
+    }
+    check(reads >= 600, "the service reads a long server log (ms)", reads);
+    const long idle = Standin_Calls();
+    std::thread service([] { tick_ms(); });
+    while (Standin_Calls() == idle) Sleep(1);
+    Sleep(static_cast<DWORD>(reads / 4));
+    const long before = Standin_Calls();
+    const auto began = std::chrono::steady_clock::now();
+    close_like_the_game();
+    const auto took = static_cast<long>(std::chrono::duration_cast<std::chrono::milliseconds>(
+        std::chrono::steady_clock::now() - began).count());
+    check(took < reads / 3, "the game closes Steam meanwhile, and does not wait for the reading (ms)", took);
+    service.join();
+    check(Standin_Calls() == before && Standin_Late() == 0, "the service calls Steam no more after it", Standin_Late());
+    std::error_code ignored;
+    std::filesystem::remove(file, ignored);
+    return g_failures ? 1 : 0;
+}
 }
 
 int main(int argc, char** argv) {
     std::setvbuf(stdout, nullptr, _IONBF, 0);
     if (argc > 1 && std::strcmp(argv[1], "stuck") == 0) return stuck_call();
+    if (argc > 1 && std::strcmp(argv[1], "log") == 0) return long_log();
     std::printf("-- %s\n", is_server() ? "Dedicated Server" : "client");
     Standin_Delays(1, 100);  // a call takes 1 ms, closing Steam 100 ms
     std::atomic<bool> stop{};
